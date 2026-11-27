@@ -127,10 +127,13 @@ jobs:
         working-directory: bridge
         run: |
           $env:PATH = "${env:VCToolsInstallDir}bin\Hostx64\x64;C:\Strawberry\perl\bin;$env:PATH"
-          Get-Command link.exe | Select-Object -ExpandProperty Source
+          $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = (Get-Command link.exe).Source
+          Write-Host "Linker $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"
           bun install --frozen-lockfile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          bun run tauri build --no-bundle -- --locked
+          bun run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --manifest-path src-tauri/Cargo.toml --release --locked --features tauri/custom-protocol
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Path artifacts | Out-Null
           Copy-Item src-tauri/target/release/iloader.exe artifacts/MiniStore-iLoader-Bridge.exe
