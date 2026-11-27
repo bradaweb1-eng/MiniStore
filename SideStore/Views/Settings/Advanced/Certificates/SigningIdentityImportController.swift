@@ -10,6 +10,7 @@ final class SigningIdentityImportController: NSObject, UIDocumentPickerDelegate 
 
     func run(from presenter: UIViewController) async throws -> ALTCertificate? {
         self.presenter = presenter
+        defer { self.presenter = nil }
         return try await withCheckedThrowingContinuation { continuation in
             self.continuation = continuation
             let alert = UIAlertController(
@@ -17,10 +18,12 @@ final class SigningIdentityImportController: NSObject, UIDocumentPickerDelegate 
                 message: NSLocalizedString("Import a password-protected .p12 file containing the certificate and private key already registered to this Apple developer team. You can also finish setup later without changing your certificates.", comment: ""),
                 preferredStyle: .alert
             )
-            alert.addAction(UIAlertAction(title: NSLocalizedString("Import .p12", comment: ""), style: .default) { _ in
+            alert.addAction(UIAlertAction(title: NSLocalizedString("Import .p12", comment: ""), style: .default) { [weak alert] _ in
+                guard let alert else { return self.finish(.failure(CancellationError())) }
                 alert.dismiss(animated: true) { self.chooseFile() }
             })
-            alert.addAction(UIAlertAction(title: NSLocalizedString("Do It Later", comment: ""), style: .cancel) { _ in
+            alert.addAction(UIAlertAction(title: NSLocalizedString("Do It Later", comment: ""), style: .cancel) { [weak alert] _ in
+                guard let alert else { return self.finish(.success(nil)) }
                 alert.dismiss(animated: true) { self.finish(.success(nil)) }
             })
             presenter.present(alert, animated: true)
@@ -65,7 +68,8 @@ final class SigningIdentityImportController: NSObject, UIDocumentPickerDelegate 
             field.autocapitalizationType = .none
         }
         alert.addAction(UIAlertAction(title: NSLocalizedString("Import", comment: ""), style: .default) { [weak alert] _ in
-            let password = alert?.textFields?.first?.text ?? ""
+            guard let alert else { return self.finish(.failure(CancellationError())) }
+            let password = alert.textFields?.first?.text ?? ""
             let result = Result<ALTCertificate?, Error> {
                 guard !password.isEmpty else { throw CertificateImportError.invalidIdentity }
                 let verified = try CertificateIdentityImport.verifiedCertificate(in: data, password: password)
@@ -75,10 +79,11 @@ final class SigningIdentityImportController: NSObject, UIDocumentPickerDelegate 
                 }
                 return identity
             }
-            alert?.dismiss(animated: true) { self.finish(result) }
+            alert.dismiss(animated: true) { self.finish(result) }
         })
         alert.addAction(UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { [weak alert] _ in
-            alert?.dismiss(animated: true) { self.finish(.success(nil)) }
+            guard let alert else { return self.finish(.success(nil)) }
+            alert.dismiss(animated: true) { self.finish(.success(nil)) }
         })
         presenter.present(alert, animated: true)
     }

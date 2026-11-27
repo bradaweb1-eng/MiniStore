@@ -117,7 +117,7 @@ final class CertificateProvisioningFlow: @unchecked Sendable {
         let portal = matchingCertificate(identity.x509, in: registered)
         try CertificateIdentityImport.requireMatch(der, portalCertificate: portal?.data.flatMap(getDERData), validFrom: identity.creationDate, expiresAt: identity.expiryDate)
         var validated = identity
-        validated.machineIdentifier = portal?.machineIdentifier
+        validated.password = nil
         return validated
     }
 
