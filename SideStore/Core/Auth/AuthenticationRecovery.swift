@@ -32,7 +32,8 @@ enum AuthenticationFailure: LocalizedError, Equatable, Sendable {
     case invalidProviderResponse
     case storageUnavailable
     case signInInProgress
-    case verificationAlreadyRequested
+    case verificationPromptInProgress
+    case verificationPresentationTimedOut
     case appleSignInFailed
 
     var allowsAnisetteFallback: Bool {
@@ -50,7 +51,8 @@ enum AuthenticationFailure: LocalizedError, Equatable, Sendable {
         case .invalidProviderResponse: return "The Anisette provider returned an invalid response."
         case .storageUnavailable: return "The Apple session could not be accessed securely. Unlock your device and try again."
         case .signInInProgress: return "An Apple ID sign-in is already in progress."
-        case .verificationAlreadyRequested: return "Apple requested verification again. Start a new sign-in when you are ready."
+        case .verificationPromptInProgress: return "A verification prompt is already open."
+        case .verificationPresentationTimedOut: return "The verification prompt could not open. Return to MiniStore and try signing in again."
         case .appleSignInFailed: return "Apple sign-in could not be completed. Try again later."
         }
     }
@@ -77,21 +79,29 @@ struct AuthenticationRecovery {
 
 final class VerificationRequestGate: @unchecked Sendable {
     private let lock = NSLock()
-    private var requested = false
+    private enum State { case notStarted, prompting, betweenPrompts }
+    private var state = State.notStarted
     private var accountRepairRequested = false
 
     var canRetryServiceFailure: Bool {
-        lock.withLock { !requested && !accountRepairRequested }
+        lock.withLock { state == .notStarted && !accountRepairRequested }
     }
 
     func markAccountRepair() {
         lock.withLock { accountRepairRequested = true }
     }
 
-    func claim() throws {
+    func respond<Value>(using prompt: () async throws -> Value) async throws -> Value {
+        try Task.checkCancellation()
         try lock.withLock {
-            guard !requested else { throw AuthenticationFailure.verificationAlreadyRequested }
-            requested = true
+            guard state != .prompting else { throw AuthenticationFailure.verificationPromptInProgress }
+            state = .prompting
         }
+        // SideSign calls back for each step. The Apple request is still in progress
+        // after the user chooses a delivery method or submits a code for validation.
+        defer { lock.withLock { state = .betweenPrompts } }
+        let response = try await prompt()
+        try Task.checkCancellation()
+        return response
     }
 }

@@ -13,6 +13,9 @@ class SignInFlowHandler: AnyObject, SignInHandler, AnisetteServerHandler {
     
     private weak var presentingViewController: UIViewController?
     private weak var presentedAuthVC: AuthenticationViewController?
+    private let onCancel: () -> Void
+    @MainActor private var verificationPrompt: VerificationPrompt?
+    @MainActor private var credentialsCancelled = false
     
     private var credentialsContinuation: CheckedContinuation<(String, String), Error>?
     private var activeAuthCompletionHandler: ((Result<(ALTAccount, ALTAppleAPISession), Error>) -> Void)?
@@ -25,8 +28,9 @@ class SignInFlowHandler: AnyObject, SignInHandler, AnisetteServerHandler {
         return navigationController
     }()
     
-    init(presentingViewController: UIViewController?) {
+    init(presentingViewController: UIViewController?, onCancel: @escaping () -> Void = {}) {
         self.presentingViewController = presentingViewController
+        self.onCancel = onCancel
     }
 
     private var isPresenterAvailable: Bool {
@@ -42,6 +46,8 @@ class SignInFlowHandler: AnyObject, SignInHandler, AnisetteServerHandler {
     
     @MainActor
     func credentials() async throws -> (String, String) {
+        guard !credentialsCancelled else { throw CancellationError() }
+        try Task.checkCancellation()
         guard let presentingViewController = self.presentingViewController else {
             throw OperationError.invalidParameters("SignInFlowHandler: Cannot prompt for credentials because presentingViewController is nil")
         }
@@ -60,18 +66,19 @@ class SignInFlowHandler: AnyObject, SignInHandler, AnisetteServerHandler {
             self.presentedAuthVC = authVC
             
             authVC.authenticationHandler = { [weak self] (appleID, password, completionHandler) in
-                guard let self = self else { return }
+                guard let self, let credsContinuation = self.credentialsContinuation else { return }
+                self.credentialsContinuation = nil
                 self.activeAuthCompletionHandler = completionHandler
-                if let credsContinuation = self.credentialsContinuation {
-                    self.credentialsContinuation = nil
-                    credsContinuation.resume(returning: (appleID, password))
-                }
+                credsContinuation.resume(returning: (appleID, password))
             }
             
             authVC.completionHandler = { [weak self] (result) in
                 guard let self = self else { return }
                 if result == nil {
-                    // Cancelled
+                    self.credentialsCancelled = true
+                    self.onCancel()
+                    self.verificationPrompt?.cancel()
+                    self.activeAuthCompletionHandler = nil
                     if let credsContinuation = self.credentialsContinuation {
                         self.credentialsContinuation = nil
                         credsContinuation.resume(throwing: OperationError.cancelled)
@@ -108,91 +115,89 @@ class SignInFlowHandler: AnyObject, SignInHandler, AnisetteServerHandler {
     
     @MainActor
     func verificationCode(for request: TwoFactorRequest) async throws -> TwoFactorResponse {
-        guard self.isPresenterAvailable else {
-            throw OperationError.invalidParameters("SignInFlowHandler: Cannot prompt for 2FA verification code because presenting view controller is unavailable")
-        }
+        guard !credentialsCancelled else { throw CancellationError() }
+        guard verificationPrompt == nil else { throw AuthenticationFailure.verificationPromptInProgress }
+        defer { verificationPrompt = nil }
 
-        let errorMessage: String? = request.error
-
-        if let errorMessage, !errorMessage.isEmpty {
-            let shouldRetry = try await showErrorRetryAlert(message: errorMessage)
-            guard shouldRetry else {
-                return .cancel
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let prompt = VerificationPrompt(continuation)
+                verificationPrompt = prompt
+                guard !Task.isCancelled else {
+                    prompt.cancel()
+                    return
+                }
+                let message = request.error == nil ? nil : NSLocalizedString("Apple did not accept the verification code. Try again.", comment: "")
+                switch request {
+                case .selectDeliveryMethod(let preferredMode, let phoneNumbers):
+                    showDeliveryMethodDialog(preferredMode: preferredMode, phoneNumbers: phoneNumbers, activeID: phoneNumbers.first?.id ?? "", prompt: prompt)
+                case .trustedDevice:
+                    promptCodeEntry(title: NSLocalizedString("Please enter the 6-digit verification code that was sent to your Apple devices.", comment: ""), message: message, phoneNumbers: [], activePhoneID: "", mode: .trustedDevice, prompt: prompt)
+                case .sms(let phoneNumbers, let activeID, _):
+                    let title = phoneNumbers.first(where: { $0.id == activeID && !$0.number.isEmpty }).map {
+                        String(format: NSLocalizedString("Please enter the 6-digit verification code sent via SMS to %@.", comment: ""), $0.number)
+                    } ?? NSLocalizedString("Enter the 6-digit verification code sent via SMS.", comment: "")
+                    promptCodeEntry(title: title, message: message, phoneNumbers: phoneNumbers, activePhoneID: activeID, mode: .sms, prompt: prompt)
+                case .voice(let phoneNumbers, let activeID, _):
+                    let title = phoneNumbers.first(where: { $0.id == activeID && !$0.number.isEmpty }).map {
+                        String(format: NSLocalizedString("Please enter the 6-digit verification code sent via phone call to %@.", comment: ""), $0.number)
+                    } ?? NSLocalizedString("Enter the 6-digit verification code sent via phone call.", comment: "")
+                    promptCodeEntry(title: title, message: message, phoneNumbers: phoneNumbers, activePhoneID: activeID, mode: .voice, prompt: prompt)
+                }
             }
-        }
-
-        switch request {
-        case .selectDeliveryMethod(let preferredMode, let phoneNumbers):
-            return try await withCheckedThrowingContinuation { continuation in
-                self.showDeliveryMethodDialog(
-                    preferredMode: preferredMode,
-                    phoneNumbers: phoneNumbers,
-                    activeID: phoneNumbers.first?.id ?? "",
-                    continuation: continuation
-                )
-            }
-
-        case .trustedDevice:
-            return try await promptCodeEntry(
-                title: NSLocalizedString("Please enter the 6-digit verification code that was sent to your Apple devices.", comment: ""),
-                phoneNumbers: [],
-                activePhoneID: "",
-                currentDeliveryMode: nil,
-                isTrustedDevice: true
-            )
-
-        case .sms(let phoneNumbers, let activeID, _):
-            let activePhone = phoneNumbers.first(where: { $0.id == activeID })
-            let title: String
-            if let activePhone, !activePhone.number.isEmpty {
-                title = String(format: NSLocalizedString("Please enter the 6-digit verification code sent via SMS to %@.", comment: ""), activePhone.number)
-            } else {
-                title = NSLocalizedString("Please enter the 6-digit verification code sent via SMS to your phone.", comment: "")
-            }
-            return try await promptCodeEntry(
-                title: title,
-                phoneNumbers: phoneNumbers,
-                activePhoneID: activeID,
-                currentDeliveryMode: .sms,
-                isTrustedDevice: false
-            )
-
-        case .voice(let phoneNumbers, let activeID, _):
-            let activePhone = phoneNumbers.first(where: { $0.id == activeID })
-            let title: String
-            if let activePhone, !activePhone.number.isEmpty {
-                title = String(format: NSLocalizedString("Please enter the 6-digit verification code sent via phone call to %@.", comment: ""), activePhone.number)
-            } else {
-                title = NSLocalizedString("Please enter the 6-digit verification code sent via phone call.", comment: "")
-            }
-            return try await promptCodeEntry(
-                title: title,
-                phoneNumbers: phoneNumbers,
-                activePhoneID: activeID,
-                currentDeliveryMode: .voice,
-                isTrustedDevice: false
-            )
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.verificationPrompt?.cancel() }
         }
     }
 
     @MainActor
-    private func showErrorRetryAlert(message: String) async throws -> Bool {
-        return try await withCheckedThrowingContinuation { continuation in
-            let alert = UIAlertController(
-                title: NSLocalizedString("Verification Failed", comment: ""),
-                message: message,
-                preferredStyle: .alert
-            )
-            
-            alert.addAction(UIAlertAction(title: NSLocalizedString("Retry", comment: ""), style: .default) { _ in
-                continuation.resume(returning: true)
-            })
+    private final class VerificationPrompt {
+        private var continuation: CheckedContinuation<TwoFactorResponse, Error>?
+        weak var alert: UIAlertController?
+        var isPending: Bool { continuation != nil }
 
-            alert.addAction(UIAlertAction(title: systemLocalizedString("Cancel"), style: .cancel) { _ in
-                continuation.resume(returning: false)
-            })
+        init(_ continuation: CheckedContinuation<TwoFactorResponse, Error>) {
+            self.continuation = continuation
+        }
 
-            self.present(alert)
+        func resume(returning response: TwoFactorResponse) {
+            finish(.success(response))
+        }
+
+        func finish(_ result: Result<TwoFactorResponse, Error>) {
+            let pending = continuation
+            continuation = nil
+            pending?.resume(with: result)
+        }
+
+        func cancel() {
+            alert?.dismiss(animated: false)
+            finish(.failure(CancellationError()))
+        }
+    }
+
+    @MainActor
+    private func presentVerificationAlert(_ alert: UIAlertController, prompt: VerificationPrompt) {
+        prompt.alert = alert
+        Task { @MainActor in
+            let deadline = ProcessInfo.processInfo.systemUptime + 120
+            do {
+                while prompt.isPending && ProcessInfo.processInfo.systemUptime < deadline {
+                    guard let presenter = self.activePresenter else { throw CancellationError() }
+                    // System 2FA UI and dismissal of the previous MiniStore alert are both transient.
+                    if let window = presenter.viewIfLoaded?.window,
+                       window.windowScene?.activationState == .foregroundActive,
+                       !presenter.isBeingDismissed, presenter.transitionCoordinator == nil,
+                       presenter.presentedViewController == nil, !(presenter is UIAlertController) {
+                        presenter.present(alert, animated: true)
+                        return
+                    }
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                }
+                if prompt.isPending { throw AuthenticationFailure.verificationPresentationTimedOut }
+            } catch {
+                prompt.finish(.failure(error))
+            }
         }
     }
 
@@ -240,109 +245,53 @@ class SignInFlowHandler: AnyObject, SignInHandler, AnisetteServerHandler {
     }
 
     @MainActor
-    private func promptCodeEntry(title: String,
-                                 phoneNumbers: [TrustedPhoneNumber],
-                                 activePhoneID: String,
-                                 currentDeliveryMode: TwoFactorDeliveryMode?,
-                                 isTrustedDevice: Bool) async throws -> TwoFactorResponse
-    {
-        return try await withCheckedThrowingContinuation { continuation in
-            let alertController = UIAlertController(title: title, message: nil, preferredStyle: .alert)
-            var observer: NSObjectProtocol?
-            alertController.addTextField { (textField) in
-                textField.autocorrectionType = .no
-                textField.autocapitalizationType = .none
-                textField.keyboardType = .numberPad
-                
-                observer = NotificationCenter.default.addObserver(forName: UITextField.textDidChangeNotification, object: textField, queue: .main) { (notification) in
-                    guard let textField = notification.object as? UITextField else { return }
-                    alertController.actions.first?.isEnabled = (textField.text ?? "").count == 6
-                }
-            }
-            
-            let submitAction = UIAlertAction(title: NSLocalizedString("Continue", comment: ""), style: .default) { _ in
-                if let observer = observer {
-                    NotificationCenter.default.removeObserver(observer)
-                }
-                let textField = alertController.textFields?.first
-                let code = textField?.text ?? ""
-                continuation.resume(returning: .verificationCode(code))
-            }
-            submitAction.isEnabled = false
-            alertController.addAction(submitAction)
-
-            if isTrustedDevice {
-                let otherMethodsAction = UIAlertAction(title: NSLocalizedString("Other Options…", comment: ""), style: .default) { [weak self] _ in
-                    if let observer = observer {
-                        NotificationCenter.default.removeObserver(observer)
-                    }
-                    guard let self = self else {
-                        continuation.resume(returning: .cancel)
-                        return
-                    }
-                    self.showDeliveryMethodDialog(preferredMode: .sms, phoneNumbers: phoneNumbers, activeID: activePhoneID, continuation: continuation)
-                }
-                alertController.addAction(otherMethodsAction)
-            } else if let mode = currentDeliveryMode {
-                let resendTitle = (mode == .sms)
-                    ? NSLocalizedString("Resend SMS", comment: "")
-                    : NSLocalizedString("Call Again", comment: "")
-                let resendAction = UIAlertAction(title: resendTitle, style: .default) { _ in
-                    if let observer = observer {
-                        NotificationCenter.default.removeObserver(observer)
-                    }
-                    if case .voice = mode {
-                        return continuation.resume(returning: .requestVoice(phoneID: activePhoneID))
-                    }
-                    if case .sms = mode {
-                        return continuation.resume(returning: .requestSMS(phoneID: activePhoneID))
-                    }
-                }
-                alertController.addAction(resendAction)
-
-                let otherMethodsAction = UIAlertAction(title: NSLocalizedString("Other Options…", comment: ""), style: .default) { [weak self] _ in
-                    if let observer = observer {
-                        NotificationCenter.default.removeObserver(observer)
-                    }
-                    guard let self = self else {
-                        continuation.resume(returning: .cancel)
-                        return
-                    }
-                    self.showDeliveryMethodDialog(preferredMode: .trustedDevice, phoneNumbers: phoneNumbers, activeID: activePhoneID, continuation: continuation)
-                }
-                alertController.addAction(otherMethodsAction)
-
-                if phoneNumbers.count > 1 {
-                    let changeNumberAction = UIAlertAction(title: NSLocalizedString("Choose Different Number", comment: ""), style: .default) { [weak self] _ in
-                        if let observer = observer {
-                            NotificationCenter.default.removeObserver(observer)
-                        }
-                        guard let self = self else {
-                            continuation.resume(returning: .cancel)
-                            return
-                        }
-                        self.showPhoneNumberSelectionDialog(phoneNumbers: phoneNumbers, activeID: activePhoneID, mode: mode, continuation: continuation)
-                    }
-                    alertController.addAction(changeNumberAction)
-                }
-            }
-            
-            alertController.addAction(UIAlertAction(title: systemLocalizedString("Cancel"), style: .cancel) { _ in
-                if let observer = observer {
-                    NotificationCenter.default.removeObserver(observer)
-                }
-                continuation.resume(returning: .cancel)
-            })
-            
-            self.present(alertController)
+    private func promptCodeEntry(title: String, message: String?, phoneNumbers: [TrustedPhoneNumber], activePhoneID: String,
+                                 mode: TwoFactorDeliveryMode, prompt: VerificationPrompt) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        let submit = UIAlertAction(title: NSLocalizedString("Continue", comment: ""), style: .default) { [weak alert] _ in
+            guard let code = alert?.textFields?.first?.text, Self.isVerificationCode(code) else { return }
+            prompt.resume(returning: .verificationCode(code))
         }
+        submit.isEnabled = false
+        alert.addAction(submit)
+        alert.addTextField { textField in
+            textField.textContentType = .oneTimeCode
+            textField.autocorrectionType = .no
+            textField.keyboardType = .numberPad
+            textField.addAction(UIAction { [weak textField, weak submit] _ in
+                submit?.isEnabled = Self.isVerificationCode(textField?.text ?? "")
+            }, for: .editingChanged)
+        }
+
+        if mode != .trustedDevice {
+            let resend = mode == .sms ? NSLocalizedString("Resend SMS", comment: "") : NSLocalizedString("Call Again", comment: "")
+            alert.addAction(UIAlertAction(title: resend, style: .default) { _ in
+                prompt.resume(returning: mode == .sms ? .requestSMS(phoneID: activePhoneID) : .requestVoice(phoneID: activePhoneID))
+            })
+            if phoneNumbers.count > 1 {
+                alert.addAction(UIAlertAction(title: NSLocalizedString("Choose Different Number", comment: ""), style: .default) { _ in
+                    self.showPhoneNumberSelectionDialog(phoneNumbers: phoneNumbers, activeID: activePhoneID, mode: mode, prompt: prompt)
+                })
+            }
+        }
+        alert.addAction(UIAlertAction(title: NSLocalizedString("Other Options…", comment: ""), style: .default) { _ in
+            self.showDeliveryMethodDialog(preferredMode: mode == .trustedDevice ? .sms : .trustedDevice, phoneNumbers: phoneNumbers, activeID: activePhoneID, prompt: prompt)
+        })
+        alert.addAction(UIAlertAction(title: systemLocalizedString("Cancel"), style: .cancel) { _ in
+            prompt.resume(returning: .cancel)
+        })
+        presentVerificationAlert(alert, prompt: prompt)
+    }
+
+    private static func isVerificationCode(_ code: String) -> Bool {
+        code.utf8.count == 6 && code.utf8.allSatisfy { (48...57).contains($0) }
     }
 
     @MainActor
     private func showDeliveryMethodDialog(preferredMode: TwoFactorDeliveryMode,
                                           phoneNumbers: [TrustedPhoneNumber],
                                           activeID: String,
-                                          continuation: CheckedContinuation<TwoFactorResponse, Error>)
+                                          prompt: VerificationPrompt)
     {
         let alert = UIAlertController(
             title: NSLocalizedString("Verification Method", comment: ""),
@@ -355,7 +304,7 @@ class SignInFlowHandler: AnyObject, SignInHandler, AnisetteServerHandler {
             ? NSLocalizedString("Apple Devices (Recommended)", comment: "")
             : NSLocalizedString("Apple Devices", comment: "")
         let trustedDeviceAction = UIAlertAction(title: trustedDeviceTitle, style: .default) { _ in
-            continuation.resume(returning: .requestTrustedDevice)
+            prompt.resume(returning: .requestTrustedDevice)
         }
         alert.addAction(trustedDeviceAction)
 
@@ -365,14 +314,14 @@ class SignInFlowHandler: AnyObject, SignInHandler, AnisetteServerHandler {
             : NSLocalizedString("Text Message (SMS)", comment: "")
         let smsAction = UIAlertAction(title: smsTitle, style: .default) { [weak self] _ in
             guard let self = self else {
-                continuation.resume(returning: .cancel)
+                prompt.resume(returning: .cancel)
                 return
             }
             if phoneNumbers.count > 1 {
-                self.showPhoneNumberSelectionDialog(phoneNumbers: phoneNumbers, activeID: activeID, mode: .sms, continuation: continuation)
+                self.showPhoneNumberSelectionDialog(phoneNumbers: phoneNumbers, activeID: activeID, mode: .sms, prompt: prompt)
             } else {
                 let targetID = phoneNumbers.first?.id ?? activeID
-                continuation.resume(returning: .requestSMS(phoneID: targetID))
+                prompt.resume(returning: .requestSMS(phoneID: targetID))
             }
         }
         alert.addAction(smsAction)
@@ -383,20 +332,20 @@ class SignInFlowHandler: AnyObject, SignInHandler, AnisetteServerHandler {
             : NSLocalizedString("Phone Call", comment: "")
         let voiceAction = UIAlertAction(title: voiceTitle, style: .default) { [weak self] _ in
             guard let self = self else {
-                continuation.resume(returning: .cancel)
+                prompt.resume(returning: .cancel)
                 return
             }
             if phoneNumbers.count > 1 {
-                self.showPhoneNumberSelectionDialog(phoneNumbers: phoneNumbers, activeID: activeID, mode: .voice, continuation: continuation)
+                self.showPhoneNumberSelectionDialog(phoneNumbers: phoneNumbers, activeID: activeID, mode: .voice, prompt: prompt)
             } else {
                 let targetID = phoneNumbers.first?.id ?? activeID
-                continuation.resume(returning: .requestVoice(phoneID: targetID))
+                prompt.resume(returning: .requestVoice(phoneID: targetID))
             }
         }
         alert.addAction(voiceAction)
 
         alert.addAction(UIAlertAction(title: systemLocalizedString("Cancel"), style: .cancel) { _ in
-            continuation.resume(returning: .cancel)
+            prompt.resume(returning: .cancel)
         })
 
         switch preferredMode {
@@ -408,14 +357,14 @@ class SignInFlowHandler: AnyObject, SignInHandler, AnisetteServerHandler {
             alert.preferredAction = voiceAction
         }
 
-        self.present(alert)
+        self.presentVerificationAlert(alert, prompt: prompt)
     }
 
     @MainActor
     private func showPhoneNumberSelectionDialog(phoneNumbers: [TrustedPhoneNumber],
                                                  activeID: String,
                                                  mode: TwoFactorDeliveryMode,
-                                                 continuation: CheckedContinuation<TwoFactorResponse, Error>)
+                                                 prompt: VerificationPrompt)
     {
         let alert = UIAlertController(
             title: NSLocalizedString("Select Phone Number", comment: ""),
@@ -428,20 +377,20 @@ class SignInFlowHandler: AnyObject, SignInHandler, AnisetteServerHandler {
             let buttonTitle = isCurrent ? "\(phone.number) (Current)" : phone.number
             let action = UIAlertAction(title: buttonTitle, style: .default) { _ in
                 if case .voice = mode {
-                    return continuation.resume(returning: .requestVoice(phoneID: phone.id))
+                    return prompt.resume(returning: .requestVoice(phoneID: phone.id))
                 }
                 if case .sms = mode {
-                    return continuation.resume(returning: .requestSMS(phoneID: phone.id))
+                    return prompt.resume(returning: .requestSMS(phoneID: phone.id))
                 }
             }
             alert.addAction(action)
         }
 
         alert.addAction(UIAlertAction(title: systemLocalizedString("Cancel"), style: .cancel) { _ in
-            continuation.resume(returning: .cancel)
+            prompt.resume(returning: .cancel)
         })
 
-        self.present(alert)
+        self.presentVerificationAlert(alert, prompt: prompt)
     }
     
     @MainActor

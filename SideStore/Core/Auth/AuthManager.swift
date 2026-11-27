@@ -39,6 +39,7 @@ public final class AuthManager: @unchecked Sendable {
     }
 
     func saveSession(_ session: ALTAppleAPISession, appleID: String, route: AnisetteRoute, attempt: UUID) throws {
+        try Task.checkCancellation()
         try signInLock.withLock {
             guard activeSignIn == attempt, !signInInvalidated else { throw OperationError.cancelled }
             let record = StoredAppleSession(appleID: appleID, dsid: session.dsid, token: session.authToken, createdAt: session.creationDate, expiresAt: session.expirationDate, route: route)
@@ -133,7 +134,11 @@ public final class AuthManager: @unchecked Sendable {
         }
         defer { signInLock.withLock { activeSignIn = nil } }
         let dbBackgroundContext = DatabaseManager.shared.persistentContainer.newBackgroundContext()
-        let signInFlowHandler = SignInFlowHandler(presentingViewController: presentingViewController)
+        let signInFlowHandler = SignInFlowHandler(presentingViewController: presentingViewController) {
+            self.signInLock.withLock {
+                if self.activeSignIn == attempt { self.signInInvalidated = true }
+            }
+        }
         let context = StandaloneOperationContext(
             steps: .signIn,
             dbBackgroundContext: dbBackgroundContext

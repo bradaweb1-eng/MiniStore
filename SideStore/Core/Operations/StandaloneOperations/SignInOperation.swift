@@ -170,8 +170,7 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
                 return await handler.accountRepair(url: url, message: message)
             },
             verificationHandler: { request in
-                try gate.claim()
-                return try await handler.verificationCode(for: request)
+                try await gate.respond { try await handler.verificationCode(for: request) }
             }
         )
         return (account, session, anisette.route)

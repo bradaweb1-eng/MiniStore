@@ -42,23 +42,50 @@ struct AuthRegression {
             try require(attempts == 1, "Non-retryable failure attempted another provider")
         }
 
-        let gate = VerificationRequestGate()
-        try require(gate.canRetryServiceFailure, "503 may be retried before verification")
-        try gate.claim()
-        try require(!gate.canRetryServiceFailure, "503 cannot restart a verification flow")
+        try await testTrustedDeviceVerification()
         let repair = VerificationRequestGate()
         repair.markAccountRepair()
         try require(!repair.canRetryServiceFailure, "503 cannot restart an account repair flow")
-        do {
-            try gate.claim()
-            throw TestError.failed("Second verification prompt was allowed")
-        } catch AuthenticationFailure.verificationAlreadyRequested { }
 
         let now = Date(timeIntervalSince1970: 100)
         let record = StoredAppleSession(appleID: "test@example.invalid", dsid: "testDSID", token: "synthetic-token", createdAt: now, expiresAt: now.addingTimeInterval(60), route: remote)
         let decoded = try JSONDecoder().decode(StoredAppleSession.self, from: JSONEncoder().encode(record))
         try require(decoded == record && decoded.isValid(at: now), "Persisted session and provider should round trip")
         try require(!decoded.isValid(at: now.addingTimeInterval(60)), "Expired token must not be reused")
-        print("Authentication recovery, limits, verification gate, and session expiration passed.")
+        print("Authentication recovery, limits, trusted-device 2FA sequence, and session expiration passed.")
     }
+
+    static func testTrustedDeviceVerification() async throws {
+        let gate = VerificationRequestGate()
+        try require(gate.canRetryServiceFailure, "503 may be retried before verification")
+
+        // Match the SideSign order: choose delivery, Apple pushes the approval
+        // notification, then SideSign calls back again for the six-digit code.
+        let delivery = try await gate.respond { "trustedDevice" }
+        try require(delivery == "trustedDevice", "Delivery choice was lost")
+        try require(!gate.canRetryServiceFailure, "Do not switch Anisette while Apple sends the code")
+        let firstCode = try await gate.respond {
+            try require(!gate.canRetryServiceFailure, "Do not switch Anisette while code entry is open")
+            do {
+                _ = try await gate.respond { "overlapping dialog" }
+                throw TestError.failed("An overlapping prompt should be rejected")
+            } catch AuthenticationFailure.verificationPromptInProgress { }
+            // Synthetic code keeps a leading zero, as a String throughout.
+            return "012345"
+        }
+        try require(firstCode == "012345", "The same request must reach and return from code entry")
+        try require(!gate.canRetryServiceFailure, "Do not switch Anisette while Apple validates the code")
+
+        let retryCode = try await gate.respond { "012346" }
+        try require(retryCode == "012346", "Apple may request another code after rejecting the first")
+        let pushedCode = try await VerificationRequestGate().respond { "012347" }
+        try require(pushedCode == "012347", "Already-sent push may go directly to code entry")
+
+        do {
+            _ = try await gate.respond { () async throws -> String in throw CancellationError() }
+            throw TestError.failed("Cancelled prompt must not yield a code")
+        } catch is CancellationError { }
+        try require(!gate.canRetryServiceFailure, "Cancellation must not reopen provider recovery")
+    }
+
 }
