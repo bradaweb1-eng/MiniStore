@@ -134,7 +134,6 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
                 // The form remains available for explicit user corrections. No automatic password or 2FA replay.
                 if error is CancellationError { throw error }
                 if let cancellation = error as? DeveloperPortalError, case .userCancelled = cancellation { throw cancellation }
-
             }
         }
     }
@@ -142,8 +141,24 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
     private func signIn(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession, AnisetteRoute) {
         self.appleIDEmailAddress = appleID
         let anisette = try await AnisetteProvider.fetch()
+        let gate = VerificationRequestGate()
+        do {
+            return try await authenticate(appleID: appleID, password: password, anisette: anisette, gate: gate)
+        } catch {
+            guard Self.redactedSignInError(error) as? AuthenticationFailure == .http(503),
+                  gate.canRetryServiceFailure,
+                  let fallback = AnisetteProvider.fallbackAfterAppleUnavailable(from: anisette.route) else {
+                throw error
+            }
+            debugLog("[Authentication] Apple service unavailable before verification. Trying configured remote v3 provider once.")
+            try await Task.sleep(nanoseconds: 500_000_000)
+            let recovered = try await AnisetteProvider.fetch(preferred: fallback)
+            return try await authenticate(appleID: appleID, password: password, anisette: recovered, gate: gate)
+        }
+    }
+
+    private func authenticate(appleID: String, password: String, anisette: AcquiredAnisette, gate: VerificationRequestGate) async throws -> (ALTAccount, ALTAppleAPISession, AnisetteRoute) {
         let handler = self.signInHandler
-        let verification = VerificationRequestGate()
         let xcodeVersion = await AnisetteConfigManager.shared.resolvedXcodeVersion()
         let (account, session) = try await AuthManager.shared.signIn(
             appleID: appleID,
@@ -151,10 +166,11 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
             anisetteData: anisette.data,
             xcodeVersion: xcodeVersion,
             accountRepairHandler: { url, message in
-                await handler.accountRepair(url: url, message: message)
+                gate.markAccountRepair()
+                return await handler.accountRepair(url: url, message: message)
             },
             verificationHandler: { request in
-                try verification.claim()
+                try gate.claim()
                 return try await handler.verificationCode(for: request)
             }
         )
@@ -234,7 +250,7 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
                 let certificate = result.certificate
                 let session = result.session
 
-                self.verboseLog("[SignInOperation] finalizeAuthentication: Authentication Success for team \(team.identifier) account.")
+                self.verboseLog("[SignInOperation] Authentication and account setup completed.")
                 
                 var didResign = false
                 if !self.skipResign,
@@ -352,7 +368,7 @@ private extension SignInOperation {
             selectedTeam = try await self.signInHandler.resolveTeam(teams)
         }
         
-        self.debugLog("[SignInOperation] fetchTeam completed successfully ('\(selectedTeam.name)').")
+        self.debugLog("[SignInOperation] Developer team selected.")
         return selectedTeam
     }
 }

@@ -78,6 +78,15 @@ struct AuthenticationRecovery {
 final class VerificationRequestGate: @unchecked Sendable {
     private let lock = NSLock()
     private var requested = false
+    private var accountRepairRequested = false
+
+    var canRetryServiceFailure: Bool {
+        lock.withLock { !requested && !accountRepairRequested }
+    }
+
+    func markAccountRepair() {
+        lock.withLock { accountRepairRequested = true }
+    }
 
     func claim() throws {
         try lock.withLock {

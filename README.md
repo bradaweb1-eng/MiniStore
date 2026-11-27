@@ -29,7 +29,7 @@ The CI pairing test exercises the [iLoader v2.4.2 export format](https://github.
 
 MiniStore makes at most two Anisette provider attempts for a new sign-in. If cached provisioning for a v3 server is rejected, MiniStore can provision that server once again. It uses the provider's HTTPS v3 profile and stores provisioning data separately for each provider. The default remote fallback is SideStore (New). If you have selected another HTTPS v3 server, MiniStore respects that selection and your rotation settings.
 
-Provider recovery happens before sending the password to Apple. Apple verification stays in the interactive sign-in flow. A valid session is stored in device-only Keychain storage and reused with its original provider and fresh Anisette data. Old token-only sessions are migrated when accessible. Checking a configuration on real Apple services and a physical iPhone remains part of acceptance.
+Provisioning recovery happens before sending the password to Apple. If Apple returns 503 with on-device Anisette before asking for verification or account repair, one retry may use the configured HTTPS v3 fallback. Apple verification stays in the interactive sign-in flow. A valid session is stored in device-only Keychain storage and reused with its original provider and fresh Anisette data. Old token-only sessions are migrated when accessible. Checking a configuration on real Apple services and a physical iPhone remains part of acceptance.
 
 ## Build prerequisites and identity
 

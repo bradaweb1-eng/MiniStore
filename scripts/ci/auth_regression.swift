@@ -43,7 +43,12 @@ struct AuthRegression {
         }
 
         let gate = VerificationRequestGate()
+        try require(gate.canRetryServiceFailure, "503 may be retried before verification")
         try gate.claim()
+        try require(!gate.canRetryServiceFailure, "503 cannot restart a verification flow")
+        let repair = VerificationRequestGate()
+        repair.markAccountRepair()
+        try require(!repair.canRetryServiceFailure, "503 cannot restart an account repair flow")
         do {
             try gate.claim()
             throw TestError.failed("Second verification prompt was allowed")

@@ -406,7 +406,6 @@ private extension SettingsViewController
             guard let self = self else { return }
             let currentActiveTeam = try? await AuthManager.shared.getAuthenticatedTeam()
             let appleID = AuthManager.shared.currentAppleID
-            verboseLog("[SettingsVC] update() called. activeTeam: \(currentActiveTeam?.identifier ?? "nil"), account: \(appleID ?? "nil")")
             
             if let team = currentActiveTeam, AuthManager.shared.isAuthenticated
             {

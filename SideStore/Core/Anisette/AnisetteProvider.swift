@@ -47,6 +47,12 @@ enum AnisetteProvider {
         }
     }
 
+    static func fallbackAfterAppleUnavailable(from route: AnisetteRoute) -> AnisetteRoute? {
+        guard route == .onDevice, !UserDefaults.standard.isAnisetteOfflineMode else { return nil }
+        if let configured = configuredRemote() { return .remote(configured) }
+        return UserDefaults.standard.menuAnisetteURL.isEmpty ? .remote(defaultV3) : nil
+    }
+
     private static func configuredRemote() -> URL? {
         let value = UserDefaults.standard.menuAnisetteURL
         if !UserDefaults.standard.disableAnisetteRotation,
