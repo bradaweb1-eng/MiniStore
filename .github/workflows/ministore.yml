@@ -44,7 +44,7 @@ jobs:
             echo 'A submodule is missing or differs from its pinned revision.' >&2
             exit 1
           fi
-          brew install ldid
+          brew install ldid openssl@3
           ldid_version=$(brew list --versions ldid)
           if [[ "$ldid_version" != 'ldid 2.1.5_2' ]]; then
             printf 'Expected ldid 2.1.5_2, found %s\n' "$ldid_version" >&2
@@ -64,12 +64,14 @@ jobs:
         run: |
           tmp=$(mktemp -d)
           trap 'rm -rf "$tmp"' EXIT
-          openssl req -x509 -newkey rsa:2048 -nodes -subj '/CN=MiniStore fixture' -days 1 -keyout "$tmp/key.pem" -out "$tmp/leaf.pem" 2>/dev/null
-          openssl req -x509 -newkey rsa:2048 -nodes -subj '/CN=Other fixture' -days 1 -keyout "$tmp/other.key" -out "$tmp/other.pem" 2>/dev/null
-          openssl x509 -in "$tmp/leaf.pem" -outform DER -out "$tmp/leaf.der"
-          openssl x509 -in "$tmp/other.pem" -outform DER -out "$tmp/other.der"
-          openssl pkcs12 -export -inkey "$tmp/key.pem" -in "$tmp/leaf.pem" -out "$tmp/identity.p12" -passout pass:fixture-password
-          openssl pkcs12 -export -nokeys -in "$tmp/leaf.pem" -out "$tmp/public-only.p12" -passout pass:fixture-password
+          openssl_bin="$(brew --prefix openssl@3)/bin/openssl"
+          "$openssl_bin" req -x509 -newkey rsa:2048 -nodes -subj '/CN=MiniStore fixture' -days 1 -keyout "$tmp/key.pem" -out "$tmp/leaf.pem" 2>/dev/null
+          "$openssl_bin" req -x509 -newkey rsa:2048 -nodes -subj '/CN=Other fixture' -days 1 -keyout "$tmp/other.key" -out "$tmp/other.pem" 2>/dev/null
+          "$openssl_bin" x509 -in "$tmp/leaf.pem" -outform DER -out "$tmp/leaf.der"
+          "$openssl_bin" x509 -in "$tmp/other.pem" -outform DER -out "$tmp/other.der"
+          "$openssl_bin" pkcs12 -export -keypbe AES-256-CBC -certpbe AES-256-CBC -macalg sha256 -iter 10000 \
+            -inkey "$tmp/key.pem" -in "$tmp/leaf.pem" -out "$tmp/identity.p12" -passout pass:fixture-password
+          "$openssl_bin" pkcs12 -export -nokeys -in "$tmp/leaf.pem" -out "$tmp/public-only.p12" -passout pass:fixture-password
           xcrun swiftc SideStore/Core/Certificates/CertificateIdentityImport.swift scripts/ci/certificate_regression.swift -o "$tmp/cert-regression"
           "$tmp/cert-regression" "$tmp/identity.p12" "$tmp/public-only.p12" "$tmp/leaf.der" "$tmp/other.der"
 
@@ -122,19 +124,22 @@ jobs:
           rustc --version
 
       - name: Build portable bridge
-        shell: bash
         working-directory: bridge
         run: |
-          export PATH="/c/Strawberry/perl/bin:/c/ProgramData/chocolatey/bin:$PATH"
+          $env:PATH = "${env:VCToolsInstallDir}bin\Hostx64\x64;C:\Strawberry\perl\bin;$env:PATH"
+          Get-Command link.exe | Select-Object -ExpandProperty Source
           bun install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           bun run tauri build --no-bundle -- --locked
-          mkdir -p artifacts
-          cp src-tauri/target/release/iloader.exe artifacts/MiniStore-iLoader-Bridge.exe
-          cp LICENSE artifacts/LICENSE-iLoader
-          cp LICENSE-BRANDING artifacts/LICENSE-BRANDING
-          cd artifacts
-          sha256sum MiniStore-iLoader-Bridge.exe > MiniStore-iLoader-Bridge.exe.sha256
-          sha256sum -c MiniStore-iLoader-Bridge.exe.sha256
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Path artifacts | Out-Null
+          Copy-Item src-tauri/target/release/iloader.exe artifacts/MiniStore-iLoader-Bridge.exe
+          Copy-Item LICENSE artifacts/LICENSE-iLoader
+          Copy-Item LICENSE-BRANDING artifacts/LICENSE-BRANDING
+          Set-Location artifacts
+          $binary = 'MiniStore-iLoader-Bridge.exe'
+          $digest = (Get-FileHash -Algorithm SHA256 $binary).Hash.ToLowerInvariant()
+          "$digest  $binary" | Set-Content -Encoding utf8NoBOM "$binary.sha256"
 
       - name: Upload the bridge and checksum
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
