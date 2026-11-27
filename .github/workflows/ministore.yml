@@ -51,6 +51,12 @@ jobs:
             exit 1
           fi
 
+      - name: Test authentication recovery
+        run: |
+          test_bin=$(mktemp -d)/auth-regression
+          xcrun swiftc SideStore/Core/Auth/AuthenticationRecovery.swift scripts/ci/auth_regression.swift -o "$test_bin"
+          "$test_bin"
+
       - name: Test iLoader pairing import
         run: python3 scripts/ci/test_pairing.py
 

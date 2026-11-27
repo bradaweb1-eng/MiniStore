@@ -58,12 +58,6 @@ public final class MaintenanceManager {
         for pass in (current + 1)...Self.currentMaintenanceCounter {
             debugLog("[MaintenanceManager] Running maintenance pass \(pass)...")
             switch pass {
-            case 1:
-                Keychain.shared.clearAll()
-                await AuthManager.shared.signOut(keepCertificate: false, keepAnisetteData: false)
-            case 2:
-                AnisetteDataManager.shared.clearCache()
-                await AuthManager.shared.signOut(keepCertificate: true, keepAnisetteData: false)
             case 3:
                 UserDefaults.standard.tunnelOverridePeerIp = nil
             case 4:

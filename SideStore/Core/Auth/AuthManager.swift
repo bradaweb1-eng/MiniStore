@@ -20,52 +20,43 @@ public final class AuthManager: @unchecked Sendable {
     
     private init() {}
     
-    private var team: ALTTeam?
-    private var session: ALTAppleAPISession?
+    private let signInLock = NSLock()
+    private var activeSignIn: UUID?
+    private var signInInvalidated = false
 
     public var isAuthenticated: Bool {
-        let hasEmail = Keychain.shared.appleIDEmailAddress != nil
-        let hasPassword = Keychain.shared.appleIDPassword != nil
-        let hasToken = Keychain.shared.appleIDXcodeToken != nil
-        return hasEmail && (hasPassword || hasToken)
+        (try? Keychain.shared.storedAppleSession())?.isValid() == true
     }
-    
+
     public var currentAppleID: String? {
-        get { Keychain.shared.appleIDEmailAddress }
+        get { (try? Keychain.shared.storedAppleSession())?.appleID ?? Keychain.shared.appleIDEmailAddress }
         set { Keychain.shared.appleIDEmailAddress = newValue }
     }
-    
+
     public var password: String? {
         get { Keychain.shared.appleIDPassword }
         set { Keychain.shared.appleIDPassword = newValue }
     }
-    
-    public var adsid: String? {
-        get { Keychain.shared.appleIDAdsid }
-        set { Keychain.shared.appleIDAdsid = newValue }
+
+    func saveSession(_ session: ALTAppleAPISession, appleID: String, route: AnisetteRoute, attempt: UUID) throws {
+        try signInLock.withLock {
+            guard activeSignIn == attempt, !signInInvalidated else { throw OperationError.cancelled }
+            let record = StoredAppleSession(appleID: appleID, dsid: session.dsid, token: session.authToken, createdAt: session.creationDate, expiresAt: session.expirationDate, route: route)
+            guard record.isValid() else { throw OperationError.notAuthenticated }
+            try Keychain.shared.saveAppleSession(record)
+        }
     }
-    
-    public var xcodeToken: String? {
-        get { Keychain.shared.appleIDXcodeToken }
-        set { Keychain.shared.appleIDXcodeToken = newValue }
-    }
-    
-    public var hasStoredPassword: Bool {
-        return Keychain.shared.appleIDPassword != nil
-    }
-    
-    public var hasStoredXcodeToken: Bool {
-        return Keychain.shared.appleIDXcodeToken != nil
-    }
-    
+
     public func signOut(
         keepCertificate: Bool = false,
         keepAnisetteData: Bool = true,
         keepAnisetteHeaders: Bool = true,
         keepSideSignHeaders: Bool = true
     ) async {
-        self.session = nil
-        self.team = nil
+        signInLock.withLock {
+            signInInvalidated = true
+            Keychain.shared.clearSignInInfo(keepAnisetteData: keepAnisetteData)
+        }
         if !keepCertificate {
             debugLog("[AuthManager] Clearing signing certificate in cert manager and keychain.")
             CertificateManager.shared.clearActiveCertificate()
@@ -77,10 +68,6 @@ public final class AuthManager: @unchecked Sendable {
         debugLog("[AuthManager] Clearing account and team info in database.")
         await DatabaseManager.shared.deactivateActiveAccountAndTeam()
         debugLog("[AuthManager] Cleared account and team info in database.")
-
-        debugLog("[AuthManager] Clearing sign-in info from keychain.")
-        Keychain.shared.clearSignInInfo(keepAnisetteData: keepAnisetteData)
-        debugLog("[AuthManager] Cleared sign-in info from keychain.")
 
         if !keepAnisetteHeaders {
             debugLog("[AuthManager] Resetting Anisette header customizations to defaults.")
@@ -98,34 +85,27 @@ public final class AuthManager: @unchecked Sendable {
     @discardableResult
     public func getAuthenticatedSession() async throws -> ALTAppleAPISession {
         return try await TaskChainCoalescer.shared.coalesce(key: "apple_auth_session") {
-            guard let adsid = self.adsid,                           // directory services id
-                  let xcodeToken = self.xcodeToken else             // xcode token
-            {
-                debugLog("[AuthManager] No stored tokens found.")
+            guard let record = try Keychain.shared.storedAppleSession(), record.isValid() else {
                 throw OperationError.notAuthenticated
             }
-            let anisetteData = try await AnisetteProvider.fetch()   // one time pass
+            let anisette = try await AnisetteProvider.fetch(preferred: record.route)
             let xcodeVersion = await AnisetteConfigManager.shared.resolvedXcodeVersion()
-            
-            let session = ALTAppleAPISession(
-                dsid: adsid,
-                authToken: xcodeToken,
-                anisetteData: anisetteData,
-                xcodeVersion: xcodeVersion
+            guard try Keychain.shared.storedAppleSession() == record, record.isValid() else {
+                throw OperationError.notAuthenticated
+            }
+            return ALTAppleAPISession(
+                dsid: record.dsid,
+                authToken: record.token,
+                anisetteData: anisette.data,
+                xcodeVersion: xcodeVersion,
+                creationDate: record.createdAt,
+                expirationDate: record.expiresAt
             )
-            self.session = session
-            return session
         }
     }
 
     public func getAuthenticatedTeam() async throws -> ALTTeam {
-        if let team = self.team {
-            return team
-        }
-        
-        let team = try await self.resolveActiveTeam()
-        self.team = team
-        return team
+        try await self.resolveActiveTeam()
     }
 
     private func resolveActiveTeam() async throws -> ALTTeam {
@@ -145,6 +125,13 @@ public final class AuthManager: @unchecked Sendable {
         skipResign: Bool = false,
         skipHowTos: Bool = false
     ) async throws -> SignInResult {
+        let attempt = UUID()
+        try signInLock.withLock {
+            guard activeSignIn == nil else { throw AuthenticationFailure.signInInProgress }
+            activeSignIn = attempt
+            signInInvalidated = false
+        }
+        defer { signInLock.withLock { activeSignIn = nil } }
         let dbBackgroundContext = DatabaseManager.shared.persistentContainer.newBackgroundContext()
         let signInFlowHandler = SignInFlowHandler(presentingViewController: presentingViewController)
         let context = StandaloneOperationContext(
@@ -155,16 +142,13 @@ public final class AuthManager: @unchecked Sendable {
         let signInOperation = try SignInOperation(
             context: context,
             signInHandler: signInFlowHandler,
-            anisetteServerHandler: signInFlowHandler,
+            attempt: attempt,
             skipDeviceRegistration: skipDeviceRegistration,
             skipCertificateProvisioning: skipCertificateProvisioning,
             skipResign: skipResign,
             skipHowTos: skipHowTos
         )
-        let result = try await signInOperation.execute()
-        self.team = result.team
-        self.session = result.session
-        return result
+        return try await signInOperation.execute()
     }
     
     

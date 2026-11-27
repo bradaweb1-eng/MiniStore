@@ -48,6 +48,64 @@ public class Keychain
                                             .accessibility(.afterFirstUnlock)
                                             .synchronizable(true)
     
+    private let appleSessionLock = NSRecursiveLock()
+    private let deviceCredentials = KeychainAccess.Keychain(service: Bundle.Info.appbundleIdentifier + ".device-auth")
+        .accessibility(.afterFirstUnlockThisDeviceOnly)
+        .synchronizable(false)
+
+    struct RemoteAnisetteState: Codable {
+        let identifier: UUID
+        let blob: Data
+    }
+
+    func storedAppleSession() throws -> StoredAppleSession? {
+        appleSessionLock.lock()
+        defer { appleSessionLock.unlock() }
+        do {
+            if let data = try deviceCredentials.getData("appleSession") {
+                return try JSONDecoder().decode(StoredAppleSession.self, from: data)
+            }
+            guard let appleID = try keychain.getString("appleIDEmailAddress"),
+                  let dsid = try keychain.getString("appleIDAdsid"),
+                  let token = try keychain.getString("appleIDXcodeToken") else { return nil }
+            let legacy = StoredAppleSession(appleID: appleID, dsid: dsid, token: token, createdAt: nil, expiresAt: nil, route: nil)
+            try saveAppleSession(legacy)
+            return legacy
+        } catch {
+            throw AuthenticationFailure.storageUnavailable
+        }
+    }
+
+    func saveAppleSession(_ session: StoredAppleSession) throws {
+        appleSessionLock.lock()
+        defer { appleSessionLock.unlock() }
+        do {
+            try deviceCredentials.set(try JSONEncoder().encode(session), key: "appleSession")
+            for key in ["appleIDEmailAddress", "appleIDAdsid", "appleIDXcodeToken", "appleIDPassword"] {
+                try? keychain.remove(key)
+            }
+        } catch {
+            throw AuthenticationFailure.storageUnavailable
+        }
+    }
+
+    func remoteAnisetteState(for url: URL) throws -> RemoteAnisetteState? {
+        do {
+            guard let data = try deviceCredentials.getData("anisette.v3." + url.absoluteString) else { return nil }
+            return try JSONDecoder().decode(RemoteAnisetteState.self, from: data)
+        } catch {
+            throw AuthenticationFailure.storageUnavailable
+        }
+    }
+
+    func saveRemoteAnisetteState(_ state: RemoteAnisetteState, for url: URL) throws {
+        do {
+            try deviceCredentials.set(try JSONEncoder().encode(state), key: "anisette.v3." + url.absoluteString)
+        } catch {
+            throw AuthenticationFailure.storageUnavailable
+        }
+    }
+
     @KeychainItem(key: "appleIDEmailAddress")
     public var appleIDEmailAddress: String?
     
@@ -150,8 +208,11 @@ public class Keychain
     
     public func clearSignInInfo(keepAnisetteData: Bool = true)
     {
+        appleSessionLock.lock()
+        defer { appleSessionLock.unlock() }
         debugLog("[Keychain] Clearing sign-in info from Keychain (keepAnisetteData: \(keepAnisetteData))...")
         
+        try? deviceCredentials.remove("appleSession")
         self.appleIDEmailAddress = nil
         self.appleIDPassword = nil
         self.appleIDAdsid = nil
@@ -159,6 +220,7 @@ public class Keychain
         debugLog("[Keychain] Cleared Apple ID credentials & tokens (email, password, adsid, xcodeToken).")
 
         if !keepAnisetteData {
+            try? deviceCredentials.removeAll()
             self.adiPb = nil
             debugLog("[Keychain] Cleared Anisette ADI data (adiPb).")
         } else {
@@ -172,6 +234,7 @@ public class Keychain
     {
         debugLog("[Keychain] Clearing all Keychain items related to this instance...")
         try? self.keychain.removeAll()
+        try? deviceCredentials.removeAll()
         debugLog("[Keychain] All Keychain items cleared.")
     }
 }

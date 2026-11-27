@@ -27,7 +27,6 @@ struct DeveloperOptionsView: View {
     @State private var isVerboseOperationsLoggingEnabled: Bool = UserDefaults.standard.isVerboseOperationsLoggingEnabled
     @State private var isSideStoreVerboseLoggingEnabled: Bool = UserDefaults.standard.isSideStoreVerboseLoggingEnabled
     @State private var isAltWidgetVerboseLoggingEnabled: Bool = WidgetDataManager.shared.isVerboseLoggingEnabled
-    @State private var isSideSignVerboseLoggingEnabled: Bool = UserDefaults.standard.isAltSignVerboseLoggingEnabled
     @State private var isMinimuxerVerboseLoggingEnabled: Bool = UserDefaults.standard.isMinimuxerVerboseLoggingEnabled
     @State private var isRotateLogsOnStartupEnabled: Bool = UserDefaults.standard.isRotateLogsOnStartupEnabled
     @State private var recreateDatabaseOnNextStart: Bool = UserDefaults.standard.recreateDatabaseOnNextStart
@@ -103,17 +102,6 @@ struct DeveloperOptionsView: View {
                             set: { newValue in
                                 isAltWidgetVerboseLoggingEnabled = newValue
                                 WidgetDataManager.shared.isVerboseLoggingEnabled = newValue
-                            }
-                        ))
-                        
-                        divider
-                        
-                        toggleRow(title: "SideSign Verbose Logging", isOn: Binding(
-                            get: { isSideSignVerboseLoggingEnabled },
-                            set: { newValue in
-                                isSideSignVerboseLoggingEnabled = newValue
-                                UserDefaults.standard.isAltSignVerboseLoggingEnabled = newValue
-                                SideSignLogging.setLogging(newValue)
                             }
                         ))
                         

@@ -130,7 +130,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         syncMinimuxerBackendFromUserDefaults()
 
         SideStoreLogging.setLogging(UserDefaults.standard.isSideStoreVerboseLoggingEnabled)
-        AltSign.setLogging(UserDefaults.standard.isAltSignVerboseLoggingEnabled)
+        AltSign.setLogging(false)
         minimuxerSetLogging(UserDefaults.standard.isMinimuxerVerboseLoggingEnabled)
         SideSignConfigManager.shared.applyConfigToDeveloperPortal()
 
@@ -185,11 +185,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                 
                 await WidgetDataManager.publishCurrentInstalledAppsIfNeeded(in: DatabaseManager.shared.viewContext)
                 
-                if isFirstLaunch
-                {
-                    await AuthManager.shared.signOut()
-                }
-
                 // Perform one-time maintenance tasks after database is started
                 await MaintenanceManager.shared.performMaintenanceIfNeeded()
             }

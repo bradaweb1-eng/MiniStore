@@ -634,12 +634,12 @@ private extension SettingsViewController
         Task { @MainActor [weak self] in
             guard let self = self else { return }
             do {
-                let result = try await AuthManager.shared.signIn(presentingViewController: self)
-                debugLog("[SettingsVC] signIn() authentication succeeded for team: \(result.team.name) (\(result.team.identifier))")
+                try await AuthManager.shared.signIn(presentingViewController: self)
+                debugLog("[SettingsVC] Apple sign-in succeeded.")
             } catch is CancellationError {
                 debugLog("[SettingsVC] signIn() authentication cancelled by user")
             } catch {
-                debugLog("[SettingsVC] signIn() authentication failed with error: \(error)")
+                debugLog("[SettingsVC] Apple sign-in failed.")
                 let toastView = ToastView(error: error)
                 toastView.show(in: self.view)
             }

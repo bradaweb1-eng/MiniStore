@@ -25,6 +25,12 @@ Generic iLoader installation leaves MiniStore's pairing and in-app certificate s
 
 The CI pairing test exercises the [iLoader v2.4.2 export format](https://github.com/nab138/iloader/blob/v2.4.2/src-tauri/src/pairing.rs#L317-L410) with synthetic values and the pinned Minimuxer parser. For an on-device check, import a freshly exported pairing file, connect LocalDevVPN, and confirm that pairing remains active after relaunch. On iOS 27.2.1, a combined record with automatic selection should show Remote Pairing.
 
+## Apple sign-in recovery
+
+MiniStore makes at most two Anisette provider attempts for a new sign-in. If cached provisioning for a v3 server is rejected, MiniStore can provision that server once again. It uses the provider's HTTPS v3 profile and stores provisioning data separately for each provider. The default remote fallback is SideStore (New). If you have selected another HTTPS v3 server, MiniStore respects that selection and your rotation settings.
+
+Provider recovery happens before sending the password to Apple. Apple verification stays in the interactive sign-in flow. A valid session is stored in device-only Keychain storage and reused with its original provider and fresh Anisette data. Old token-only sessions are migrated when accessible. Checking a configuration on real Apple services and a physical iPhone remains part of acceptance.
+
 ## Build prerequisites and identity
 
 - macOS with Xcode 27.2, Python 3, `ldid`, and `zip`. The iOS deployment target is 15.0.
