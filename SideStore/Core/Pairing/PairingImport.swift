@@ -9,7 +9,6 @@ enum PairingImport {
     static func resolve(
         _ data: Data,
         osVersion: OperatingSystemVersion,
-        supportsRemotePairing: Bool,
         preferred: PairingProtocol? = nil
     ) throws -> any PairingFile {
         guard let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
@@ -17,7 +16,7 @@ enum PairingImport {
         }
 
         let version = (osVersion.majorVersion, osVersion.minorVersion)
-        let canUseRemote = supportsRemotePairing && version >= (17, 4)
+        let canUseRemote = version >= (17, 4)
         let remoteValid = plist["private_key"].map { ($0 as? Data)?.count == 32 } == true
             && plist["public_key"].map { ($0 as? Data)?.count == 32 } == true
             && hasString("identifier", in: plist)
@@ -45,7 +44,7 @@ enum PairingImport {
             } else if lockdownValid {
                 mode = .lockdown
             } else if remoteValid {
-                throw PairingError.invalidPlist("Remote Pairing requires iOS 17.4 or later and a compatible device transport.")
+                throw PairingError.invalidPlist("Remote Pairing requires iOS 17.4 or later.")
             } else {
                 throw PairingError.invalidPlist("The file has no complete, valid Lockdown or Remote Pairing record.")
             }

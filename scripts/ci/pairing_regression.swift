@@ -52,7 +52,7 @@ struct PairingRegression {
     }
 
     static func testSelection(data: Data, ios27: OperatingSystemVersion) throws {
-        let selected = try PairingImport.resolve(data, osVersion: ios27, supportsRemotePairing: true)
+        let selected = try PairingImport.resolve(data, osVersion: ios27)
         try require(selected.mode == .rppairing, "iOS 27.2.1 should select Remote Pairing")
         try require(selected.plist["alt_irk"] as? Data == remote["alt_irk"] as? Data, "Remote optional data was lost")
         try require(selected.plist["identifier"] as? String == remote["identifier"] as? String, "Host UUID was changed")
@@ -60,18 +60,17 @@ struct PairingRegression {
         let reloaded = try PairingFileParser.parse(content: selected.rawContent)
         try require(reloaded.mode == .rppairing, "The persisted record should reopen without a preferred protocol")
 
-        let cases: [(OperatingSystemVersion, Bool, PairingProtocol?, PairingProtocol)] = [
-            (version(26, 4), true, nil, .rppairing),
-            (version(26, 3), true, nil, .lockdown),
-            (version(17, 4), true, nil, .lockdown),
-            (version(17, 3), true, nil, .lockdown),
-            (ios27, false, nil, .lockdown),
-            (ios27, true, .lockdown, .lockdown),
-            (version(17, 4), true, .rppairing, .rppairing)
+        let cases: [(OperatingSystemVersion, PairingProtocol?, PairingProtocol)] = [
+            (version(26, 4), nil, .rppairing),
+            (version(26, 3), nil, .lockdown),
+            (version(17, 4), nil, .lockdown),
+            (version(17, 3), nil, .lockdown),
+            (ios27, .lockdown, .lockdown),
+            (version(17, 4), .rppairing, .rppairing)
         ]
-        for (os, remoteSupported, preferred, expected) in cases {
-            let parsed = try PairingImport.resolve(data, osVersion: os, supportsRemotePairing: remoteSupported, preferred: preferred)
-            try require(parsed.mode == expected, "Unexpected protocol for \(os), supportsRemote=\(remoteSupported), preferred=\(String(describing: preferred))")
+        for (os, preferred, expected) in cases {
+            let parsed = try PairingImport.resolve(data, osVersion: os, preferred: preferred)
+            try require(parsed.mode == expected, "Unexpected protocol for \(os), preferred=\(String(describing: preferred))")
             if expected == .lockdown {
                 try require(parsed.plist["private_key"] == nil && parsed.plist["alt_irk"] == nil, "Lockdown retained Remote Pairing credentials")
                 let reopened = try PairingFileParser.parse(content: parsed.rawContent)
@@ -79,13 +78,13 @@ struct PairingRegression {
             }
         }
 
-        let legacy = try PairingImport.resolve(plist(lockdown), osVersion: ios27, supportsRemotePairing: true)
+        let legacy = try PairingImport.resolve(plist(lockdown), osVersion: ios27)
         try require(legacy.mode == .lockdown, "Legacy standalone Lockdown plist should still open")
         var remoteWithoutIRK = remote
         remoteWithoutIRK.removeValue(forKey: "alt_irk")
-        let remoteOnly = try PairingImport.resolve(plist(remoteWithoutIRK), osVersion: version(17, 4), supportsRemotePairing: true)
+        let remoteOnly = try PairingImport.resolve(plist(remoteWithoutIRK), osVersion: version(17, 4))
         try require(remoteOnly.mode == .rppairing, "Standalone Remote Pairing should work with optional IRK omitted")
-        let binary = try PairingImport.resolve(plist(combined, format: .binary), osVersion: ios27, supportsRemotePairing: true)
+        let binary = try PairingImport.resolve(plist(combined, format: .binary), osVersion: ios27)
         try require(binary.mode == .rppairing, "Binary plists can be normalized for the native gateway")
     }
 
@@ -93,27 +92,24 @@ struct PairingRegression {
         var malformed = combined
         malformed["private_key"] = "not a data field"
         let data = try plist(malformed)
-        let fallback = try PairingImport.resolve(data, osVersion: ios27, supportsRemotePairing: true)
+        let fallback = try PairingImport.resolve(data, osVersion: ios27)
         try require(fallback.mode == .lockdown, "Invalid Remote Pairing must fall back to the valid Lockdown half")
         try expectRejection("Explicit Remote Pairing must reject malformed credentials") {
-            _ = try PairingImport.resolve(data, osVersion: ios27, supportsRemotePairing: true, preferred: .rppairing)
+            _ = try PairingImport.resolve(data, osVersion: ios27, preferred: .rppairing)
         }
 
         var partial = combined
         partial.removeValue(forKey: "HostPrivateKey")
-        let remoteFallback = try PairingImport.resolve(plist(partial), osVersion: version(17, 4), supportsRemotePairing: true)
+        let remoteFallback = try PairingImport.resolve(plist(partial), osVersion: version(17, 4))
         try require(remoteFallback.mode == .rppairing, "Incomplete Lockdown must fall back when Remote Pairing is available")
         try expectRejection("Remote-only input must reject unsupported devices and transports") {
-            _ = try PairingImport.resolve(plist(remote), osVersion: version(17, 3), supportsRemotePairing: true)
-        }
-        try expectRejection("Remote-only input must reject a Lockdown-only backend") {
-            _ = try PairingImport.resolve(plist(remote), osVersion: ios27, supportsRemotePairing: false)
+            _ = try PairingImport.resolve(plist(remote), osVersion: version(17, 3))
         }
         try expectRejection("Unrecognized plist must be rejected") {
-            _ = try PairingImport.resolve(plist(["identifier": "empty pairing"]), osVersion: ios27, supportsRemotePairing: true)
+            _ = try PairingImport.resolve(plist(["identifier": "empty pairing"]), osVersion: ios27)
         }
         try expectRejection("Invalid plist must be rejected") {
-            _ = try PairingImport.resolve(Data("not a plist".utf8), osVersion: ios27, supportsRemotePairing: true)
+            _ = try PairingImport.resolve(Data("not a plist".utf8), osVersion: ios27)
         }
     }
 

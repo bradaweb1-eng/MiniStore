@@ -8,7 +8,6 @@
 
 import Foundation
 import UniformTypeIdentifiers
-import Minimuxer
 import MinimuxerCommon
 
 public struct PairingFileMetadata: Sendable {
@@ -131,12 +130,11 @@ final class PairingFileManager: NSObject {
 
     private nonisolated func resolve(_ data: Data, preferred: PairingProtocol? = nil) throws -> any PairingFile {
         let osVersion = ProcessInfo.processInfo.operatingSystemVersion
-        let supportsRemotePairing = UserDefaults.standard.minimuxerGatewayBackend != GatewayBackend.libimobiledevice.rawValue
         if preferred == nil, let saved = preferredProtocol, saved != .unknown,
-           let selected = try? PairingImport.resolve(data, osVersion: osVersion, supportsRemotePairing: supportsRemotePairing, preferred: saved) {
+           let selected = try? PairingImport.resolve(data, osVersion: osVersion, preferred: saved) {
             return selected
         }
-        return try PairingImport.resolve(data, osVersion: osVersion, supportsRemotePairing: supportsRemotePairing, preferred: preferred)
+        return try PairingImport.resolve(data, osVersion: osVersion, preferred: preferred)
     }
 
     func importPairingFile(from url: URL, preferred: PairingProtocol? = nil) throws {
