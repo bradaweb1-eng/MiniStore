@@ -51,6 +51,9 @@ jobs:
             exit 1
           fi
 
+      - name: Test iLoader pairing import
+        run: python3 scripts/ci/test_pairing.py
+
       - name: Build iOS archive
         run: |
           make build

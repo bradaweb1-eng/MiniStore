@@ -78,7 +78,10 @@ public final class PairingFileManagementViewModel: ObservableObject {
     public func handleImportResult(_ result: Result<URL, Error>) {
         switch result {
         case .success(let url):
-            guard let (_, parsed) = try? PairingFileManager.shared.inspectPairingFile(from: url) else {
+            let requested = targetImportMode.flatMap { mode in
+                try? PairingFileManager.shared.inspectPairingFile(from: url, preferred: mode).file
+            }
+            guard let parsed = requested ?? (try? PairingFileManager.shared.inspectPairingFile(from: url).file) else {
                 do {
                     try PairingFileManager.shared.importPairingFile(from: url, preferred: targetImportMode)
                     targetImportMode = nil
@@ -89,7 +92,7 @@ public final class PairingFileManagementViewModel: ObservableObject {
                 return
             }
 
-            let savedPref = preferredProtocol ?? targetImportMode
+            let savedPref = targetImportMode ?? preferredProtocol
             if let saved = savedPref, parsed.mode != saved {
                 presentProtocolMismatchAlert(saved: saved, provided: parsed.mode, url: url)
                 return
@@ -109,8 +112,8 @@ public final class PairingFileManagementViewModel: ObservableObject {
 
     public func confirmProtocolMismatch(url: URL, newProtocol: PairingProtocol) {
         do {
-            PairingFileManager.shared.preferredProtocol = newProtocol
             try PairingFileManager.shared.importPairingFile(from: url, preferred: newProtocol)
+            PairingFileManager.shared.preferredProtocol = newProtocol
             targetImportMode = nil
             refresh()
         } catch {

@@ -30,6 +30,13 @@ final class LaunchViewController: UIViewController {
             if !UserDefaults.standard.hasCompletedOnboarding {
                 let hostingController = UIHostingController(rootView: OnboardingView { [weak self] in
                     Task { @MainActor in
+                        if let pairingFile = PairingFileManager.shared.fetchPairingFile() {
+                            do {
+                                try await AppBootManager.shared.startMinimuxer(pairingFile: pairingFile)
+                            } catch {
+                                debugLog("[LaunchViewController] Could not start minimuxer after onboarding: \(error.localizedDescription)")
+                            }
+                        }
                         self?.transitionToMainInterface()
                     }
                 })

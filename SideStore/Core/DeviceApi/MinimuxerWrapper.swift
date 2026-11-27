@@ -475,7 +475,6 @@ extension Result {
 func minimuxerSwitchPairingProtocol(to proto: PairingProtocol) async throws {
     defer { debugLog("[SideStore] minimuxerSwitchPairingProtocol(.\(proto)) completed") }
     debugLog("[SideStore] minimuxerSwitchPairingProtocol(.\(proto)) invoked")
-    PairingFileManager.shared.persistedActiveProtocol = proto
     #if !targetEnvironment(simulator)
     try await withRemotePairingRetry {
         debugLog("[SideStore] switchPairingProtocol(to: \(proto.rawValue)) entered")
@@ -483,9 +482,10 @@ func minimuxerSwitchPairingProtocol(to proto: PairingProtocol) async throws {
             throw MinimuxerError.pairingNotLoaded("Missing pairing file for \(proto.rawValue)")
         }
         try await minimuxerStop()
-        try await AppBootManager.shared.startMinimuxer(pairingFile: pf)
+        try await AppBootManager.shared.startMinimuxer(pairingFile: pf, preferred: proto)
     }
     #endif
+    PairingFileManager.shared.persistedActiveProtocol = proto
 }
 
 public struct MinimuxerPairedDevice: Codable, Sendable {

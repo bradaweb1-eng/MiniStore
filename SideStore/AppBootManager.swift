@@ -9,6 +9,7 @@
 import Foundation
 import UIKit
 import Minimuxer
+import MinimuxerCommon
 
 public final class AppBootManager {
     public static let shared = AppBootManager()
@@ -30,31 +31,31 @@ public final class AppBootManager {
     private init() {}
     
 
-    public nonisolated func startMinimuxer(pairingFile: String) async throws {
+    public nonisolated func startMinimuxer(pairingFile: String, preferred: PairingProtocol? = nil) async throws {
         debugLog("[AppBootManager] startMinimuxer() entered")
         defer { debugLog("[AppBootManager] startMinimuxer() exited") }
+        let selected = try PairingFileManager.shared.parse(content: pairingFile, preferred: preferred)
         
         if UserDefaults.standard.enableEMPforWireguard {
             debugLog("[AppBootManager] Starting EMProxy before minimuxer...")
             try await startEMProxy()
         }
 
-        let preferred = PairingFileManager.shared.preferredProtocol
-        try await minimuxerStart(pairingFile, preferred: preferred)
+        try await minimuxerStart(selected.rawContent, preferred: selected.mode)
+        self.needsPairingPrompt = false
         
         // Validate the pairing by trying to fetch the UDID
         do {
             debugLog("[AppBootManager] startMinimuxer(): Minimuxer fetchUDID() based connection starting...")
-            let deviceUDID = try await fetchUDID(forceLive: true)
-            debugLog("[AppBootManager] startMinimuxer(): Minimuxer fetchUDID() based connection test SUCCEEDED. UDID: \(deviceUDID)")
-            self.needsPairingPrompt = false
+            try await fetchUDID(forceLive: true)
+            debugLog("[AppBootManager] startMinimuxer(): Pairing connection test succeeded.")
         } catch {
             if case MinimuxerError.invalidPairing = error {
                 debugLog("[AppBootManager] startMinimuxer(): Minimuxer fetchUDID() based connection test FAILED. \(error)")
                 self.needsPairingPrompt = true
                 throw error
             } else {
-                debugLog("[AppBootManager] startMinimuxer(): Minimuxer fetchUDID() based connection test FAILED but PAIRING FILE IS VALID. \(error)")
+                debugLog("[AppBootManager] Pairing loaded. Live connection test could not finish: \(error)")
             }
         }
     }

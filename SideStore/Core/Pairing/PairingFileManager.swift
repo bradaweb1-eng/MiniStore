@@ -8,6 +8,7 @@
 
 import Foundation
 import UniformTypeIdentifiers
+import Minimuxer
 import MinimuxerCommon
 
 public struct PairingFileMetadata: Sendable {
@@ -50,14 +51,7 @@ final class PairingFileManager: NSObject {
     }
 
     nonisolated func hasPairingFile() -> Bool {
-        guard !UserDefaults.standard.isPairingReset else { return false }
-        if let target = preferredProtocol, hasPairingFile(for: target) {
-            return true
-        }
-        if let mode = persistedActiveProtocol, hasPairingFile(for: mode) {
-            return true
-        }
-        return false
+        fetchPairingFile() != nil
     }
 
     nonisolated func metadata(for mode: PairingProtocol) -> PairingFileMetadata {
@@ -87,54 +81,66 @@ final class PairingFileManager: NSObject {
 
     nonisolated func fetchPairingFile(preferred: PairingProtocol? = nil) -> String? {
         guard !UserDefaults.standard.isPairingReset else { return nil }
-        let targetPreferred = preferred ?? preferredProtocol
-        if let targetPreferred, let contents = fetchPairingFile(for: targetPreferred) {
-            return contents
-        }
-        if let persisted = persistedActiveProtocol {
-            return fetchPairingFile(for: persisted)
+        let candidates = [preferred ?? preferredProtocol, persistedActiveProtocol].compactMap { $0 }
+        for mode in candidates where mode != .unknown {
+            if let contents = fetchPairingFile(for: mode),
+               let selected = try? resolve(Data(contents.utf8), preferred: mode) {
+                return selected.rawContent
+            }
         }
         return nil
     }
     
     @discardableResult
     nonisolated func parse(content: String, preferred: PairingProtocol? = nil) throws -> any PairingFile {
-        try PairingFileParser.parse(content: content, preferred: preferred)
+        if let preferred {
+            return try PairingFileParser.parse(content: content, preferred: preferred)
+        }
+        return try resolve(Data(content.utf8))
     }
 
     @discardableResult
     func savePairingFile(contents: String, preferred: PairingProtocol? = nil) throws -> any PairingFile {
-        let parsed = try parse(content: contents, preferred: preferred)
-        let destinationURL = pairingFileURL(for: parsed.mode)
-        let fm = FileManager.default
-        if fm.fileExists(atPath: destinationURL.path) {
-            try? fm.removeItem(at: destinationURL)
-        }
-        try contents.write(to: destinationURL, atomically: true, encoding: .utf8)
-        debugLog("[PairingFile] Saved \(parsed.mode.rawValue) pairing file to: \(destinationURL.path)")
-        UserDefaults.standard.isPairingReset = false
+        let parsed = try resolve(Data(contents.utf8), preferred: preferred)
+        try store(parsed)
         return parsed
     }
 
-    func inspectPairingFile(from url: URL) throws -> (content: String, file: any PairingFile) {
+    private func store(_ parsed: any PairingFile) throws {
+        let destinationURL = pairingFileURL(for: parsed.mode)
+        try parsed.rawData.write(to: destinationURL, options: .atomic)
+        debugLog("[PairingFile] Saved \(parsed.mode.rawValue) pairing file to: \(destinationURL.path)")
+        persistedActiveProtocol = parsed.mode
+        UserDefaults.standard.isPairingReset = false
+    }
+
+    func inspectPairingFile(from url: URL, preferred: PairingProtocol? = nil) throws -> (content: String, file: any PairingFile) {
+        let parsed = try readPairingFile(from: url, preferred: preferred)
+        return (parsed.rawContent, parsed)
+    }
+
+    private func readPairingFile(from url: URL, preferred: PairingProtocol?) throws -> any PairingFile {
         let isSecured = url.startAccessingSecurityScopedResource()
         defer {
             if isSecured {
                 url.stopAccessingSecurityScopedResource()
             }
         }
-        let data = try Data(contentsOf: url)
-        guard let content = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
-            throw CocoaError(.fileReadInapplicableStringEncoding)
+        return try resolve(Data(contentsOf: url), preferred: preferred)
+    }
+
+    private nonisolated func resolve(_ data: Data, preferred: PairingProtocol? = nil) throws -> any PairingFile {
+        let osVersion = ProcessInfo.processInfo.operatingSystemVersion
+        let supportsRemotePairing = UserDefaults.standard.minimuxerGatewayBackend != GatewayBackend.libimobiledevice.rawValue
+        if preferred == nil, let saved = preferredProtocol, saved != .unknown,
+           let selected = try? PairingImport.resolve(data, osVersion: osVersion, supportsRemotePairing: supportsRemotePairing, preferred: saved) {
+            return selected
         }
-        let parsed = try parse(content: content, preferred: nil)
-        return (content, parsed)
+        return try PairingImport.resolve(data, osVersion: osVersion, supportsRemotePairing: supportsRemotePairing, preferred: preferred)
     }
 
     func importPairingFile(from url: URL, preferred: PairingProtocol? = nil) throws {
-        let (content, _) = try inspectPairingFile(from: url)
-        let parsed = try savePairingFile(contents: content, preferred: preferred)
-        persistedActiveProtocol = parsed.mode
+        try store(readPairingFile(from: url, preferred: preferred))
     }
 
     func deletePairingFile(for mode: PairingProtocol) {
