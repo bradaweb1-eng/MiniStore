@@ -1,0 +1,75 @@
+name: Build MiniStore IPA
+
+on:
+  push:
+    branches: [develop, ministore/phase-1-build]
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ministore-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+
+    steps:
+      - name: Check out source and pinned submodules
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Verify toolchain and dependencies
+        run: |
+          xcode_version=$(xcodebuild -version)
+          printf '%s\n' "$xcode_version"
+          if [[ "$xcode_version" != $'Xcode 27.2\nBuild version 27B52' ]]; then
+            echo 'Expected Xcode 27.2 (27B52). Check the runner and DEVELOPER_DIR.' >&2
+            exit 1
+          fi
+          submodules=$(git submodule status --recursive)
+          printf '%s\n' "$submodules"
+          test -n "$submodules"
+          if printf '%s\n' "$submodules" | grep -q '^[+-U]'; then
+            echo 'A submodule is missing or differs from its pinned revision.' >&2
+            exit 1
+          fi
+          brew install ldid
+          ldid_version=$(brew list --versions ldid)
+          if [[ "$ldid_version" != 'ldid 2.1.5_2' ]]; then
+            printf 'Expected ldid 2.1.5_2, found %s\n' "$ldid_version" >&2
+            exit 1
+          fi
+
+      - name: Build iOS archive
+        run: |
+          make build
+          git diff --exit-code -- AltStore.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+      - name: Package and verify MiniStore.ipa
+        run: |
+          make fakesign
+          make ipa
+          python3 scripts/ci/ipa.py verify build/MiniStore.ipa com.bradaweb1.MiniStore XYZ0123456
+          cd build
+          shasum -a 256 MiniStore.ipa > MiniStore.ipa.sha256
+          shasum -a 256 -c MiniStore.ipa.sha256
+
+      - name: Upload MiniStore.ipa and SHA-256
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: MiniStore-ipa
+          path: |
+            build/MiniStore.ipa
+            build/MiniStore.ipa.sha256
+          if-no-files-found: error

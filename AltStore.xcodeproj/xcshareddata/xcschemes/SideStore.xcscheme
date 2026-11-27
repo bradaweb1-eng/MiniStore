@@ -16,7 +16,7 @@
             <BuildableReference
                BuildableIdentifier = "primary"
                BlueprintIdentifier = "BFD247692284B9A500981D42"
-               BuildableName = "SideStore.app"
+               BuildableName = "MiniStore.app"
                BlueprintName = "SideStore"
                ReferencedContainer = "container:AltStore.xcodeproj">
             </BuildableReference>
@@ -67,7 +67,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "BFD247692284B9A500981D42"
-            BuildableName = "SideStore.app"
+            BuildableName = "MiniStore.app"
             BlueprintName = "SideStore"
             ReferencedContainer = "container:AltStore.xcodeproj">
          </BuildableReference>
@@ -114,7 +114,7 @@
          <BuildableReference
             BuildableIdentifier = "primary"
             BlueprintIdentifier = "BFD247692284B9A500981D42"
-            BuildableName = "SideStore.app"
+            BuildableName = "MiniStore.app"
             BlueprintName = "SideStore"
             ReferencedContainer = "container:AltStore.xcodeproj">
          </BuildableReference>

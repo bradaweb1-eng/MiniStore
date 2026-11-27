@@ -57,7 +57,7 @@ final class PerformBackupRestoreOperation: BasePipelineOperation<InstallAppOpera
         self.appName = name
         
         let appGroupBundleID = Bundle.Info.activeBundleIdentifier
-        guard let altstoreOpenURL = URL(string: "sidestore://")
+        guard let altstoreOpenURL = URL(string: "\(Bundle.Info.appURLScheme)://")
         else {
             throw OperationError.openAppFailed(name: name)
         }

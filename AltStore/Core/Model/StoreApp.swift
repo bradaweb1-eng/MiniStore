@@ -693,10 +693,10 @@ public extension StoreApp
         let placeholderChannel = ReleaseTrackType.stable.description
         
         let app = StoreApp(context: context)
-        app.name = "SideStore"
+        app.name = "MiniStore"
         app.bundleIdentifier = placeholderBundleId
-        app.developerName = "Side Team"
-        app.localizedDescription = "SideStore is an alternative App Store."
+        app.developerName = "MiniStore"
+        app.localizedDescription = "MiniStore installs and refreshes sideloaded iOS apps."
         app.iconURL = sideStoreAppIconURL        
         app.screenshotURLs = []
         app.sourceIdentifier = placeholderSourceID

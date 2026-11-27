@@ -13,6 +13,7 @@ concurrency:
 jobs:
   build:
     name: Build SideStore - stable
+    if: github.repository == 'SideStore/SideStore'
     runs-on: xcode-27
 
     env:

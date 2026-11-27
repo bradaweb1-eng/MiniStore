@@ -45,6 +45,14 @@ Payload/
 **/SideBackup.ipa
 **/*.dSYM
 
+# Local signing and pairing material
+*.p12
+*.pfx
+*.mobileprovision
+*.mobiledevicepairing
+*.sideconf
+DevicePairing*.plist
+
 Dependencies/.*-prebuilt-fetch-*
 SideStore/minimuxer/*
 SideStore/em_proxy/*

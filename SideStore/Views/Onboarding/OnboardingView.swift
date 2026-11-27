@@ -329,7 +329,7 @@ private struct LocalDevVPNStep: View {
     @State private var errorMessage: String? = nil
 
     private let vpnSchemeURL = URL(string: "localdevvpn://")!
-    private let vpnConnectURL = URL(string: "localdevvpn://enable?scheme=sidestore")!
+    private let vpnConnectURL = URL(string: "localdevvpn://enable?scheme=\(Bundle.Info.appURLScheme)")!
     private let appStoreURL = URL(string: "https://apps.apple.com/app/localdevvpn/id6755608044")!
 
     private var isInstalled: Bool {

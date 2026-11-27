@@ -1,11 +1,10 @@
-# SideStore
+# MiniStore
 
-> SideStore is an *untethered, community driven* alternative app store for non-jailbroken iOS devices 
+MiniStore is an iOS sideloading app based on [SideStore](https://github.com/SideStore/SideStore). The first build phase gives MiniStore its own installation identity and keeps the existing SideStore features available while the build and installation are verified.
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://makeapullrequest.com)
-[![Nightly SideStore build](https://github.com/SideStore/SideStore/actions/workflows/nightly.yml/badge.svg)](https://github.com/SideStore/SideStore/actions/workflows/nightly.yml)
-[![.github/workflows/beta.yml](https://github.com/SideStore/SideStore/actions/workflows/beta.yml/badge.svg)](https://github.com/SideStore/SideStore/actions/workflows/beta.yml)
+[![Build MiniStore IPA](https://github.com/bradaweb1-eng/MiniStore/actions/workflows/ministore.yml/badge.svg)](https://github.com/bradaweb1-eng/MiniStore/actions/workflows/ministore.yml)
 [![Discord](https://img.shields.io/discord/949183273383395328?label=Discord)](https://dis.sidestore.io)
 
 ![Alt](https://repobeats.axiom.co/api/embed/3a329ce95955690b9a9366f8d5598626a847d96c.svg "Repobeats analytics image")
@@ -16,12 +15,22 @@ SideStore's goal is to provide an untethered sideloading experience. It's a comm
 
 (Contributions are welcome! 🙂)
 
-## Requirements
-- Xcode 15
-- iOS 14+
-- Rustup (`brew install rustup`)
+## Download and install with iLoader on Windows
 
-Why iOS 14? Targeting such a recent version of iOS allows us to accelerate development, especially since not many developers have older devices to test on. This is corrobated by the fact that SwiftUI support is much better, allowing us to transistion to a more modern UI codebase.
+1. Open a successful [Build MiniStore IPA run](https://github.com/bradaweb1-eng/MiniStore/actions/workflows/ministore.yml), download `MiniStore-ipa` under **Artifacts**, and extract the ZIP.
+2. In PowerShell, run `Get-FileHash .\MiniStore.ipa -Algorithm SHA256`. Compare the hash to `MiniStore.ipa.sha256` before importing the IPA.
+3. Connect and unlock the iPhone, confirm the trust prompt if iOS prompts you, and choose **Import IPA** in [iLoader](https://iloader.site/docs/). iLoader signs `MiniStore.ipa` for your Apple account and device. Complete any iOS Developer Mode or trust prompts before opening the app.
+
+Generic iLoader installation leaves MiniStore's pairing and in-app certificate setup to the user. Export the device pairing record locally in iLoader and import a supported record in MiniStore. Connect [LocalDevVPN](https://github.com/jkcoxson/LocalDevVPN) for on-device installations and refreshes. MiniStore's first sign-in may require setting up an available signing certificate or importing a certificate and private key you already own. Keep those files local and use the same Apple developer team across reinstalls. The inherited pairing importer can reject combined records with both pairing protocols. Generic installation, first-run setup, and first self-refresh each need verification on a physical device.
+
+## Build prerequisites and identity
+
+- macOS with Xcode 27.2, Python 3, `ldid`, and `zip`. The iOS deployment target is 15.0.
+- Start from a checkout with locked submodules using `git submodule update --init --recursive`. Select Xcode 27.2, then run `make build fakesign ipa` to produce `build/MiniStore.ipa` for iLoader signing. CI verifies the IPA and writes `MiniStore.ipa.sha256` alongside it.
+- The release bundle ID is `com.bradaweb1.MiniStore`. The widget and SideBackup use `.AltWidget` and `.SideBackup` under the same base. The build's App Group is `group.com.bradaweb1.MiniStore`. iLoader uses a team-suffixed installed identifier and group. MiniStore uses the base ID to locate that group and to namespace its Keychain service. Existing SideStore app data stays in its own container.
+- MiniStore deep links and the LocalDevVPN return use `ministore://`. The existing bundle-specific `sidestore-<bundle-id>` scheme format still supports the app and backup flows. The internal `SideStore` Xcode module and storyboard bindings are preserved.
+- The workflow uses the checked-in SwiftPM lockfile and submodule revisions from the audited SideStore base. Build, packaging, and artifact verification failures fail the job. Keep Apple account credentials, signing keys, tokens, and pairing records out of commits and CI inputs.
+
 ## Project Overview
 
 ### SideStore

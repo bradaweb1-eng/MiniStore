@@ -15,8 +15,9 @@ private nonisolated(unsafe) var appGroupsCache: [URL: (modDate: Date?, groups: [
 // @livecontainer
 private extension Bundle {
     @objc dynamic static let activeBundle: Bundle = Bundle.main
-    @objc dynamic static let storeAppBundleIdentifier = "com.SideStore.SideStore"
-    @objc dynamic static let appbundleIdentifier = "com.SideStore.SideStore"
+    @objc dynamic static let storeAppBundleIdentifier = appbundleIdentifier
+    @objc dynamic static let appbundleIdentifier =
+        activeBundle.object(forInfoDictionaryKey: "ALTStoreBundleIdentifier") as? String ?? "com.bradaweb1.MiniStore"
 }
 
 public extension Bundle
@@ -34,6 +35,7 @@ public extension Bundle
         public static let activeBundleIdentifier: String = activeBundle.bundleIdentifier!
         public static let storeAppBundleIdentifier = Bundle.storeAppBundleIdentifier
         public static let appbundleIdentifier = Bundle.appbundleIdentifier
+        public static let appURLScheme = "ministore"
  
         public static let certificateID = "ALTCertificateID"
      

@@ -167,17 +167,23 @@ test:
 BUILD_CONFIG ?= Release
 MARKETING_VERSION ?= 
 BUNDLE_ID_SUFFIX ?= 
+APP_NAME ?= MiniStore
+APP_ARCHIVE := SideStore.xcarchive
+APP_BUNDLE := $(APP_ARCHIVE)/Products/Applications/$(APP_NAME).app
+APP_IPA := build/$(APP_NAME).ipa
+PACKAGING_TEAM_ID := XYZ0123456
+
+.PHONY: build fakesign-apps fakesign-sidebackup fakesign ipa
+
 # Common build settings for xcodebuild
 COMMON_BUILD_SETTINGS = \
 	-project AltStore.xcodeproj \
-	-scheme SideStore \
-	-sdk iphoneos \
 	-configuration $(BUILD_CONFIG) \
+	-onlyUsePackageVersionsFromResolvedFile \
 	CODE_SIGNING_REQUIRED=NO \
 	AD_HOC_CODE_SIGNING_ALLOWED=YES \
 	CODE_SIGNING_ALLOWED=NO \
-	DEVELOPMENT_TEAM=XYZ0123456 \
-	ORG_IDENTIFIER=com.SideStore
+	DEVELOPMENT_TEAM=$(PACKAGING_TEAM_ID)
 
 # Append MARKETING_VERSION if it’s not empty (coz otherwise the blank entry becomes override)
 ifneq ($(strip $(MARKETING_VERSION)),)
@@ -192,7 +198,7 @@ endif
 build:
 	@echo ">>>>>>>>> BUILD_CONFIG is set to '$(BUILD_CONFIG)', Building for $(BUILD_CONFIG) mode! <<<<<<<<<<"
 	@echo ""
-	@xcodebuild archive -archivePath ./SideStore \
+	@xcodebuild archive -scheme 'SideStore - Release' -archivePath "$(APP_ARCHIVE)" -destination 'generic/platform=iOS' \
 		$(COMMON_BUILD_SETTINGS)
 
 build-and-test:
@@ -200,7 +206,7 @@ build-and-test:
 	@echo ">>>>>>>>> BUILD_CONFIG is set to '$(BUILD_CONFIG)', Building for $(BUILD_CONFIG) mode! <<<<<<<<<<"
 	@echo ""
 	@echo "Performing a build and running tests..."
-	@xcodebuild test \
+	@xcodebuild test -scheme SideStore \
 		-destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.0' \
 		-resultBundlePath build/tests/test-results.xcresult \
     	-enableCodeCoverage YES \
@@ -211,7 +217,7 @@ build-tests:
 	@echo ">>>>>>>>> BUILD_CONFIG is set to '$(BUILD_CONFIG)', Building Tests for $(BUILD_CONFIG) mode! <<<<<<<<<<"
 	@echo ""
 	@echo "Performing a build-for-testing..."
-	@xcodebuild build-for-testing \
+	@xcodebuild build-for-testing -scheme SideStore \
     	-enableCodeCoverage YES \
 		-destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.0' \
 		$(COMMON_BUILD_SETTINGS)
@@ -221,7 +227,7 @@ run-tests:
 	@echo ">>>>>>>>> BUILD_CONFIG is set to '$(BUILD_CONFIG)', Testing for $(BUILD_CONFIG) mode! <<<<<<<<<<"
 	@echo ""
 	@echo "Performing a test-without-building..."
-	@xcodebuild test-without-building \
+	@xcodebuild test-without-building -scheme SideStore \
     	-enableCodeCoverage YES \
 		-resultBundlePath build/tests/test-results.xcresult \
 		-destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.0' \
@@ -250,31 +256,22 @@ clean-build:
 	@xcodebuild clean -project AltStore.xcodeproj -scheme SideStore
 
 fakesign-apps:
-	ldid -SAltStore/Resources/ReleaseEntitlements.plist SideStore.xcarchive/Products/Applications/SideStore.app/SideStore
-	ldid -SAltWidget/Resources/ReleaseEntitlements.plist SideStore.xcarchive/Products/Applications/SideStore.app/PlugIns/AltWidgetExtension.appex/AltWidgetExtension
+	python3 scripts/ci/ipa.py sign-apps "$(APP_BUNDLE)" "$(PACKAGING_TEAM_ID)"
 
-fakesign-sidebackup:	
-	@echo ''
-	@echo "fake-signing sidebackup even though it will get resigned, only to retain its entitlements (appGroups)"
-	unzip -q -o SideStore.xcarchive/Products/Applications/SideStore.app/SideBackup.ipa -d SideStore.xcarchive/Products/Applications/SideStore.app/
-	ldid -SSideBackup/SideBackup.entitlements SideStore.xcarchive/Products/Applications/SideStore.app/Payload/SideBackup.app/SideBackup
-	pushd "SideStore.xcarchive/Products/Applications/SideStore.app/"  > /dev/null; \
-	rm -f     SideBackup.ipa; \
-	zip -r SideBackup.ipa Payload; \
-	popd  > /dev/null
-	@rm -rf SideStore.xcarchive/Products/Applications/SideStore.app/Payload
+fakesign-sidebackup:
+	python3 scripts/ci/ipa.py sign-sidebackup "$(APP_BUNDLE)" "$(PACKAGING_TEAM_ID)"
 
-fakesign: fakesign-apps fakesign-sidebackup				
-
+fakesign: fakesign-apps fakesign-sidebackup
 
 ipa:
-	@echo ''
-	@echo "fake-signing sidestore"
-	mkdir -p Payload/SideStore.app
-	cp -R SideStore.xcarchive/Products/Applications/SideStore.app/ Payload/SideStore.app/
-	rm -f     SideStore.ipa
-	zip -r SideStore.ipa Payload
-	rm -rf Payload*/
+	@mkdir -p "$(dir $(APP_IPA))"
+	@set -eu; \
+	stage=$$(mktemp -d "$(CURDIR)/$(dir $(APP_IPA))ipa.XXXXXX"); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	mkdir "$$stage/Payload"; \
+	cp -R "$(APP_BUNDLE)" "$$stage/Payload/"; \
+	(cd "$$stage" && zip -qry "$(APP_NAME).ipa" Payload); \
+	mv -f "$$stage/$(APP_NAME).ipa" "$(APP_IPA)"
 
 # Global Variables
 
@@ -372,7 +369,7 @@ ipa-sidebackup: checkPaths copy-sidebackup
 	@mkdir -p 	"$(ALT_APP_PAYLOAD_DST)/$(TARGET_NAME)"
 	@echo " Copying from $(ALT_APP_SRC) into $(ALT_APP_PAYLOAD_DST)"
 	@cp -R -f	"$(ALT_APP_SRC)/." "$(ALT_APP_PAYLOAD_DST)/$(TARGET_NAME)"
-	@pushd 		"$(ALT_APP_DST_ARCHIVE)" && zip -r "../../$(ALT_APP_IPA_DST)" Payload || popd
+	@(cd "$(ALT_APP_DST_ARCHIVE)" && zip -qry "../../$(ALT_APP_IPA_DST)" Payload)
 	@echo "  IPA created: build/SideBackup.ipa"
 
 clean-sidebackup:
@@ -383,5 +380,5 @@ clean-sidebackup:
     #@rm -f AltStore/Resources/SideBackup.ipa
 
 clean: clean-sidebackup
-	@rm -rf SideStore.ipa
+	@rm -rf "$(APP_ARCHIVE)"
 	@rm -rf build/
