@@ -11,7 +11,7 @@ import Foundation
 import SideSign
 
 protocol CertificateProvisioningHandler: AnyObject, Sendable {
-    func resolveRevocation(certificates: [ALTX509Certificate], teamType: ALTTeamType) async throws -> RevokeDecision
+    func importExistingCertificate() async throws -> ALTCertificate?
     func resolveProvisioningError(_ error: Error) async -> ProvisioningErrorDecision
 }
 
@@ -29,6 +29,8 @@ final class CertificateProvisioningFlow: @unchecked Sendable {
         while true {
             do {
                 return try await self.performCertificateResolution(for: team)
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 if let handler = self.handler {
                     let decision = await handler.resolveProvisioningError(error)
@@ -60,7 +62,7 @@ final class CertificateProvisioningFlow: @unchecked Sendable {
         } else if self.skipCertificateProvisioning {
             return activeCert
         } else {
-            let certificate = try await self.fetchCertificate(for: team)
+            guard let certificate = try await self.fetchCertificate(for: team) else { return nil }
             try CertificateManager.shared.setActiveCertificate(certificate)
             return certificate
         }
@@ -75,42 +77,50 @@ final class CertificateProvisioningFlow: @unchecked Sendable {
         return fetched
     }
     
-    private func fetchCertificate(for team: ALTTeam) async throws -> ALTCertificate {
-        let portalCertificates = try await DeveloperPortalProxy.shared.fetchCertificates(team: team)
-        self.portalCertificates = portalCertificates
-        
-        let mainBundleCertSerial = Bundle.main.object(forInfoDictionaryKey: Bundle.Info.certificateID) as? String
-        
-        if let activeCert = CertificateManager.shared.activeCertificate,
-           let certificate = portalCertificates.first(where: { $0.serialNumber == activeCert.serialNumber }) 
-        {
-            var keyStoreCert = activeCert.certificate
-            keyStoreCert.machineIdentifier = certificate.machineIdentifier
+    private func fetchCertificate(for team: ALTTeam) async throws -> ALTCertificate? {
+        let registered = try await DeveloperPortalProxy.shared.fetchCertificates(team: team)
+        self.portalCertificates = registered
+        let manager = CertificateManager.shared
 
-            if let mainBundleCertSerial = mainBundleCertSerial, 
-                mainBundleCertSerial.lowercased() != activeCert.serialNumber.lowercased() 
-            {
-                debugLog("[CertificateProvisioningFlow] Active certificate (\(activeCert.serialNumber)) and running bundle certificate (\(mainBundleCertSerial)) mismatch detected. Running Bundle Certificate is still active on the Paid account portal. Using active Keychain certificate.")
-            }
-            return keyStoreCert
+        // The executable's signature is authoritative. Generic iLoader installs may omit ALTCertificateID.
+        if let running = manager.getSigningCertificate(at: Bundle.Info.activeBundleURL),
+           let portal = Self.matchingCertificate(running, in: registered),
+           let identity = manager.getSignableCertificate(for: running.serialNumber, fallbackPassword: portal.machineIdentifier),
+           let validated = try? Self.validate(identity, in: registered) {
+            return validated
         }
-        
-        if let mainBundleCertSerial = mainBundleCertSerial,
-           let certificate = portalCertificates.first(where: { $0.serialNumber.lowercased() == mainBundleCertSerial.lowercased() }),
-           var cert = CertificateManager.shared.getSignableCertificate(for: mainBundleCertSerial, fallbackPassword: certificate.machineIdentifier) 
-        {
-            cert.machineIdentifier = certificate.machineIdentifier
-            debugLog("[CertificateProvisioningFlow] Using running bundle certificate (\(cert.serialNumber)) with valid private key from signable cache.")
-            return cert
+
+        if let active = manager.activeCertificate?.certificate,
+           let validated = try? Self.validate(active, in: registered) {
+            return validated
         }
-        
-        if portalCertificates.isEmpty {
+
+        if registered.isEmpty {
             return try await self.requestCertificate(for: team)
-        } else {
-            return try await self.replaceCertificate(portalCertificates: portalCertificates, for: team)
         }
+
+        // An existing public certificate is not enough to sign. Keep it registered
+        // and ask for its identity instead of trying to free a slot by revocation.
+        guard let handler, let imported = try await handler.importExistingCertificate() else { return nil }
+        return try Self.validate(imported, in: registered)
     }
-    
+
+    private static func matchingCertificate(_ certificate: ALTX509Certificate, in registered: [ALTX509Certificate]) -> ALTX509Certificate? {
+        guard let der = certificate.data.flatMap(getDERData) else { return nil }
+        return registered.first { $0.data.flatMap(getDERData) == der }
+    }
+
+    private static func validate(_ identity: ALTCertificate, in registered: [ALTX509Certificate]) throws -> ALTCertificate {
+        guard !identity.privateKey.isEmpty, let der = identity.data.flatMap(getDERData) else {
+            throw CertificateImportError.invalidIdentity
+        }
+        let portal = matchingCertificate(identity.x509, in: registered)
+        try CertificateIdentityImport.requireMatch(der, portalCertificate: portal?.data.flatMap(getDERData), validFrom: identity.creationDate, expiresAt: identity.expiryDate)
+        var validated = identity
+        validated.machineIdentifier = portal?.machineIdentifier
+        return validated
+    }
+
     private func requestCertificate(for team: ALTTeam) async throws -> ALTCertificate {
         let deviceName = await UIDevice.current.name
         let accountName = team.account?.firstName ?? team.name
@@ -138,55 +148,4 @@ final class CertificateProvisioningFlow: @unchecked Sendable {
         }
     }
     
-    private func replaceCertificate(portalCertificates: [ALTX509Certificate], for team: ALTTeam) async throws -> ALTCertificate {
-        let iosCertificates = portalCertificates.filter { cert in
-            let nameLower = cert.name.lowercased()
-            return nameLower.contains("ios development") || nameLower.contains("iphone developer")
-        }
-
-        debugLog("[CertificateProvisioningFlow] replaceCertificate: Starting. Total certs on portal: \(portalCertificates.count), iOS Development certs: \(iosCertificates.count)")
-        
-        if iosCertificates.isEmpty {
-            debugLog("[CertificateProvisioningFlow] replaceCertificate: No iOS Development certificates found on portal. Requesting new...")
-            return try await self.requestCertificate(for: team)
-        }
-        
-        if let handler = self.handler {
-            debugLog("[CertificateProvisioningFlow] replaceCertificate: Presenting revoke alert for \(iosCertificates.count) iOS Development cert(s)...")
-            let action = try await handler.resolveRevocation(certificates: iosCertificates, teamType: team.type)
-            debugLog("[CertificateProvisioningFlow] replaceCertificate: User action was \(action)")
-            switch action {
-            case .keepExisting:
-                debugLog("[CertificateProvisioningFlow] replaceCertificate: Keeping existing, calling requestCertificate...")
-                return try await self.requestCertificate(for: team)
-                
-            case .revokeSelected(let certsToRevoke):
-                debugLog("[CertificateProvisioningFlow] replaceCertificate: Revoking \(certsToRevoke.count) selected certificate(s)...")
-                var firstError: Error? = nil
-
-                for certificate in certsToRevoke {
-                    do {
-                        debugLog("[CertificateProvisioningFlow] replaceCertificate: Revoking certificate '\(certificate.machineName ?? certificate.name)' (Serial: \(certificate.serialNumber))...")
-                        _ = try await DeveloperPortalProxy.shared.revokeCertificate(certificate, team: team)
-                        debugLog("[CertificateProvisioningFlow] replaceCertificate: Revoke succeeded.")
-                    } catch {
-                        debugLog("[CertificateProvisioningFlow] replaceCertificate: Revoke failed with error: \(error)")
-                        if firstError == nil {
-                            firstError = error
-                        }
-                    }
-                }
-
-                if let error = firstError {
-                    debugLog("[CertificateProvisioningFlow] replaceCertificate: Error occurred during revocation, throwing...")
-                    throw error
-                } else {
-                    debugLog("[CertificateProvisioningFlow] replaceCertificate: Selected certificates successfully revoked. Requesting new certificate...")
-                    return try await self.requestCertificate(for: team)
-                }
-            }
-        } else {
-            return try await self.requestCertificate(for: team)
-        }
-    }
 }

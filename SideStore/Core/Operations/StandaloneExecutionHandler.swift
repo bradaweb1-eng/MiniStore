@@ -19,11 +19,6 @@ enum ProvisioningErrorDecision {
     case skip
 }
 
-enum RevokeDecision {
-    case keepExisting
-    case revokeSelected([ALTX509Certificate])
-}
-
 protocol SignInHandler: AnyObject, CertificateProvisioningHandler, DeviceProvisioningHandler, CodeSignValidationHandler {
     func credentials() async throws -> (String, String)
     func verificationCode(for request: TwoFactorRequest) async throws -> TwoFactorResponse
@@ -33,8 +28,6 @@ protocol SignInHandler: AnyObject, CertificateProvisioningHandler, DeviceProvisi
     func resolveTeam(_ teams: [ALTTeam]) async throws -> ALTTeam
     func resolveProvisioningError(_ error: Error) async -> ProvisioningErrorDecision
     func resolvePostAuth() async
-    
-    func resolveRevocation(certificates: [ALTX509Certificate], teamType: ALTTeamType) async throws -> RevokeDecision
     
     func showCertificateSkipAcknowledgment() async
     func showDeviceRegistrationSkipAcknowledgment() async

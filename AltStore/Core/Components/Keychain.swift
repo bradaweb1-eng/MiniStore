@@ -143,19 +143,51 @@ public class Keychain
     @KeychainItem(key: "deviceUDID")
     public var deviceUDID: String?
 
+    private let signingCredentials = KeychainAccess.Keychain(service: Bundle.Info.appbundleIdentifier + ".device-signing")
+        .accessibility(.afterFirstUnlockThisDeviceOnly)
+        .synchronizable(false)
+
+    struct SigningIdentity: Codable {
+        let data: Data
+        let password: String?
+    }
+
+    func activeSigningIdentity() throws -> SigningIdentity? {
+        if let data = try signingCredentials.getData("activeIdentity") {
+            return try JSONDecoder().decode(SigningIdentity.self, from: data)
+        }
+        guard let signingCertificate else { return nil }
+        return SigningIdentity(data: signingCertificate, password: signingCertificatePassword)
+    }
+
+    func saveActiveSigningIdentity(_ identity: SigningIdentity) throws {
+        try signingCredentials.set(try JSONEncoder().encode(identity), key: "activeIdentity")
+        try? keychain.remove("signingCertificate")
+        try? keychain.remove("signingCertificatePassword")
+    }
+
     // MARK: - Dynamic Imported Certificates Storage
 
     public subscript(certificateSerial serial: String) -> Data? {
-        get { try? self.keychain.getData("importedCert_" + serial) }
+        get {
+            let key = "importedCert_" + serial
+            return (try? signingCredentials.getData(key)) ?? (try? keychain.getData(key))
+        }
         set {
-            if let data = newValue {
-                try? self.keychain.set(data, key: "importedCert_" + serial)
-            } else {
-                try? self.keychain.remove("importedCert_" + serial)
+            let key = "importedCert_" + serial
+            do {
+                if let data = newValue {
+                    try signingCredentials.set(data, key: key)
+                } else {
+                    try signingCredentials.remove(key)
+                }
+                try keychain.remove(key)
+            } catch {
+                debugLog("[Keychain] Could not update local signing certificate storage.")
             }
         }
     }
-    
+
     private init()
     {
         self.migrateLegacyKeychainItems()
@@ -196,6 +228,7 @@ public class Keychain
     
     public func clearCertificates()
     {
+        try? signingCredentials.remove("activeIdentity")
         // Legacy
         self.signingCertificatePrivateKey = nil
         self.signingCertificateSerialNumber = nil
@@ -234,6 +267,7 @@ public class Keychain
     {
         debugLog("[Keychain] Clearing all Keychain items related to this instance...")
         try? self.keychain.removeAll()
+        try? signingCredentials.removeAll()
         try? deviceCredentials.removeAll()
         debugLog("[Keychain] All Keychain items cleared.")
     }

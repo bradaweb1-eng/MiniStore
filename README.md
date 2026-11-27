@@ -25,6 +25,12 @@ Generic iLoader installation leaves MiniStore's pairing and in-app certificate s
 
 The CI pairing test exercises the [iLoader v2.4.2 export format](https://github.com/nab138/iloader/blob/v2.4.2/src-tauri/src/pairing.rs#L317-L410) with synthetic values and the pinned Minimuxer parser. For an on-device check, import a freshly exported pairing file, connect LocalDevVPN, and confirm that pairing remains active after relaunch. On iOS 27.2.1, a combined record with automatic selection should show Remote Pairing.
 
+## Reuse an iLoader signing certificate
+
+For an existing iLoader installation on Windows, download the `MiniStore-iLoader-Bridge-Windows` artifact and `MiniStore-ipa` from the same successful workflow run. The bridge is an unofficial portable build based on [iLoader v2.4.2](https://github.com/nab138/iloader/tree/v2.4.2). It uses the current Windows user's existing iLoader storage. Close stock iLoader, then run the bridge on the same computer, sign in to the same Apple account and use **Import IPA** with `MiniStore.ipa` to install over the existing same-team MiniStore. The MiniStore signing path requires a matching existing certificate and key. It uses iLoader's encrypted SideStore handoff and stops if it cannot find a match. The public GitHub IPA does not contain signing identities.
+
+If you already have an encrypted `.p12` containing the existing certificate and matching private key, select **Import .p12** when MiniStore asks to use an existing certificate. MiniStore checks the identity against the selected Apple developer team and stores the signing key in device-only Keychain storage. **Do It Later** leaves existing certificates registered. A `.cer` file contains the public certificate only.
+
 ## Apple sign-in recovery
 
 MiniStore makes at most two Anisette provider attempts for a new sign-in. If cached provisioning for a v3 server is rejected, MiniStore can provision that server once again. It uses the provider's HTTPS v3 profile and stores provisioning data separately for each provider. The default remote fallback is SideStore (New). If you have selected another HTTPS v3 server, MiniStore respects that selection and your rotation settings.

@@ -394,75 +394,17 @@ class SignInFlowHandler: AnyObject, SignInHandler, AnisetteServerHandler {
     }
     
     @MainActor
-    func resolveRevocation(certificates: [ALTX509Certificate], teamType: ALTTeamType) async throws -> RevokeDecision {
-        guard self.isPresenterAvailable else {
-            throw OperationError.invalidParameters("SignInFlowHandler: Cannot resolve certificate revocation because presenting view controller is unavailable")
+    func importExistingCertificate() async throws -> ALTCertificate? {
+        #if os(tvOS)
+        return nil
+        #else
+        guard let presenter = self.activePresenter, presenter.viewIfLoaded?.window != nil else {
+            throw CancellationError()
         }
-
-        return try await withCheckedThrowingContinuation { continuation in
-            let alertController = UIAlertController(
-                title: NSLocalizedString("Revoke Certificates", comment: ""),
-                message: NSLocalizedString("Select iOS Development certificate(s) to revoke:", comment: ""),
-                preferredStyle: .alert
-            )
-            
-            let revokeVC = RevokeCertificatesAlertViewController(certificates: certificates, teamType: teamType)
-            alertController.setValue(revokeVC, forKey: "contentViewController")
-            
-            let cancelAction = UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel) { _ in
-                if teamType == .free {
-                    let warningAlert = UIAlertController(
-                        title: NSLocalizedString("Warning", comment: ""),
-                        message: NSLocalizedString("SideStore cannot manage the existing certificate without owning its private key. The apps signed with the existing certificate will expire soon unless they are resigned and renewed explicitly by SideStore.", comment: ""),
-                        preferredStyle: .alert
-                    )
-                    warningAlert.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: ""), style: .default) { _ in
-                        warningAlert.dismiss(animated: true) {
-                            continuation.resume(returning: .keepExisting)
-                        }
-                    })
-                    self.present(warningAlert)
-                } else {
-                    continuation.resume(returning: .keepExisting)
-                }
-            }
-            
-            let isPaid = (teamType != .free && teamType != .unknown)
-            let initialCount = revokeVC.getSelectedCertificates().count
-            let initialTitle: String
-            if isPaid {
-                initialTitle = (initialCount == 0) ? "Continue Without Revoking" : "Revoke Selected (\(initialCount))"
-            } else {
-                initialTitle = "Revoke"
-            }
-            let actionStyle: UIAlertAction.Style = (isPaid && initialCount == 0) ? .default : .destructive
-            let revokeAction = UIAlertAction(title: initialTitle, style: actionStyle) { _ in
-                alertController.dismiss(animated: true) {
-                    let selected = revokeVC.getSelectedCertificates()
-                    continuation.resume(returning: .revokeSelected(selected))
-                }
-            }
-            
-            if isPaid {
-                revokeAction.isEnabled = true
-                revokeVC.onSelectionChanged = { selected in
-                    if selected.isEmpty {
-                        revokeAction.setValue(NSLocalizedString("Continue Without Revoking", comment: ""), forKey: "title")
-                        revokeAction.setValue(nil, forKey: "titleTextColor")
-                    } else {
-                        revokeAction.setValue("Revoke Selected (\(selected.count))", forKey: "title")
-                        revokeAction.setValue(UIColor.systemRed, forKey: "titleTextColor")
-                    }
-                }
-            }
-            
-            alertController.addAction(cancelAction)
-            alertController.addAction(revokeAction)
-            
-            self.present(alertController)
-        }
+        return try await SigningIdentityImportController().run(from: presenter)
+        #endif
     }
-    
+
     @MainActor
     func resolveTeam(_ teams: [ALTTeam]) async throws -> ALTTeam {
         guard self.isPresenterAvailable else {

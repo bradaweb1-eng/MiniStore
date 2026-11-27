@@ -59,12 +59,13 @@ public final class CertificateManager: @unchecked Sendable {
     /// Loads active signing certificate from Keychain into memory.
     @discardableResult
     public func loadActiveCertificate() throws -> ActiveSigningCertificate? {
-        guard let data = Keychain.shared.signingCertificate else {
+        guard let identity = try Keychain.shared.activeSigningIdentity() else {
             debugLog("[CertificateManager] loadActiveCertificate: No signingCertificate data found in Keychain.")
             self.activeCertificate = nil
             return nil
         }
-        let password = Keychain.shared.signingCertificatePassword
+        let data = identity.data
+        let password = identity.password
         do {
             let cert = try Self.parse(data, password: password)
             let active = ActiveSigningCertificate(certificate: cert, p12Data: data, password: password)
@@ -92,8 +93,7 @@ public final class CertificateManager: @unchecked Sendable {
             do {
                 let password = getPassword(for: cert)
                 let p12Data = try Self.convert(cert, password: password)
-                Keychain.shared.signingCertificate = p12Data
-                Keychain.shared.signingCertificatePassword = password
+                try Keychain.shared.saveActiveSigningIdentity(.init(data: p12Data, password: password))
                 saveCertificate(cert)
                 let active = ActiveSigningCertificate(certificate: cert, p12Data: p12Data, password: password)
                 self.activeCertificate = active
@@ -275,35 +275,24 @@ public final class CertificateManager: @unchecked Sendable {
         if FileManager.default.fileExists(atPath: targetBundle.certificateURL.path),
            let data = try? Data(contentsOf: targetBundle.certificateURL)
         {
-            let possiblePasswords: [(name: String, value: String?)] = [
-                ("incomingCertSerial", serialNumber),
-                ("fallbackPassword", fallbackPassword),
-                ("activeCertSerial", activeCertificate?.certificate.serialNumber),
-                ("machineIdentifier", activeCertificate?.certificate.machineIdentifier),
-                ("activeCertPassword", activeCertificate?.password),
-                ("keychainPassword", Keychain.shared.signingCertificatePassword),
-                ("nil", nil)
+            let possiblePasswords: [String?] = [
+                fallbackPassword,
+                serialNumber,
+                activeCertificate?.certificate.serialNumber,
+                activeCertificate?.certificate.machineIdentifier,
+                activeCertificate?.password,
+                Keychain.shared.signingCertificatePassword,
+                nil
             ]
 
-            var signableCert: ALTCertificate?
-            for (pwdName, password) in possiblePasswords {
-                verboseLog("[CertificateManager] getSignableCertificate: Attempting decryption with password source '\(pwdName)'...")
-                if let cert = try? ALTCertificate(p12Data: data, password: password) {
-                    signableCert = cert
-                    if cert.serialNumber.lowercased() == serialNumber.lowercased() {
-                        debugLog("[CertificateManager] getSignableCertificate: Decrypted embedded p12 using '\(pwdName)' with matching serial '\(cert.serialNumber)'.")
-                        break
-                    } else {
-                        verboseLog("[CertificateManager] getSignableCertificate: Decrypted embedded p12 using '\(pwdName)', but serial mismatch (certSerial: \(cert.serialNumber), targetSerial: \(serialNumber)).")
-                    }
-                } else {
-                    verboseLog("[CertificateManager] getSignableCertificate: Failed to decrypt embedded p12 using password source '\(pwdName)'.")
-                }
-            }
-
-            if signableCert != nil || serialNumber.isEmpty {
-                debugLog("[CertificateManager] getSignableCertificate: Returning certificate (serial: '\(signableCert?.serialNumber ?? "nil")', targetSerial: '\(serialNumber)').")
-                return signableCert
+            for password in possiblePasswords {
+                guard let cert = try? ALTCertificate(p12Data: data, password: password),
+                      !cert.privateKey.isEmpty,
+                      serialNumber.isEmpty || CertificateIdentityImport.normalizedSerial(cert.serialNumber)
+                        == CertificateIdentityImport.normalizedSerial(serialNumber),
+                      let verified = try? CertificateIdentityImport.verifiedCertificate(in: data, password: password ?? ""),
+                      cert.data.flatMap(getDERData) == verified else { continue }
+                return cert
             }
         }
         return nil
